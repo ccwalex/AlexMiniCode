@@ -17,7 +17,14 @@ import traceback
 
 from track_folders import TrackFolders
 from meta_caller import meta_caller
-from meta_writer import meta_writer, sanitize_module_metadata
+from meta_writer import (
+    meta_writer,
+    sanitize_module_metadata,
+    hash_module_content,
+    read_module_hash,
+    write_module_hash,
+    hash_path_for_sidecar,
+)
 from read_file import read_file
 from cfg import CFG
 from safe_path import safe_path
@@ -101,7 +108,16 @@ def _metadata_exists(metadata_path, rel_path_in_folder):
     return os.path.exists(expected), expected
 
 
-def _write_metadata_fallback(metadata, expected_meta_full, rel_file_path):
+def _sidecar_has_metadata(meta_sidecar_path):
+    try:
+        with open(meta_sidecar_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return isinstance(data, dict) and bool(data.get("name"))
+    except Exception:
+        return False
+
+
+def _write_metadata_fallback(metadata, expected_meta_full, rel_file_path, content=None):
     """
     meta_writer is the canonical writer. This fallback only writes to the exact
     expected path if meta_writer did not create it.
@@ -114,6 +130,9 @@ def _write_metadata_fallback(metadata, expected_meta_full, rel_file_path):
 
     with open(expected_meta_full, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+
+    if content is not None:
+        write_module_hash(expected_meta_full, content)
 
 
 def _normalize_rel(path):
@@ -222,6 +241,9 @@ def _prune_stale_sidecars(abs_folder_path, abs_meta_dir):
 
             try:
                 os.remove(meta_file_path)
+                hash_path = hash_path_for_sidecar(meta_file_path)
+                if os.path.isfile(hash_path):
+                    os.remove(hash_path)
                 removed += 1
                 _remove_empty_sidecar_parents(meta_file_path, abs_meta_dir)
             except Exception as e:
@@ -305,7 +327,8 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
     Scan tracked folders, generate module metadata sidecars, prune sidecars
     whose source files are gone, then rebuild metadata.json.
 
-    overwrite=False: generate metadata only when a sidecar is missing.
+    overwrite=False: generate metadata when a sidecar is missing or its source
+    hash mismatches; stamp hashes for legacy sidecars without LLM regen.
     overwrite=True: regenerate metadata for every scanned file. On generate/write
     failure, leave any existing sidecar in place.
     """
@@ -314,6 +337,8 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
     tracked_folders = track_manager.get_all()
 
     generated = 0
+    regenerated = 0
+    hash_stamped = 0
     existing = 0
     failed = 0
     scanned = 0
@@ -368,10 +393,7 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                             metadata_path,
                             rel_path_in_folder
                         )
-
-                        if exists and not overwrite:
-                            existing += 1
-                            continue
+                        had_sidecar = exists
 
                         success, content = read_file(rel_file_path)
 
@@ -379,6 +401,25 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                             failed += 1
                             errors.append(f"Could not read {rel_file_path}: {content}")
                             continue
+
+                        if not overwrite:
+                            current_hash = hash_module_content(content)
+                            stored_hash = (
+                                read_module_hash(expected_meta_full) if exists else None
+                            )
+
+                            if exists and stored_hash == current_hash:
+                                existing += 1
+                                continue
+
+                            if (
+                                exists
+                                and stored_hash is None
+                                and _sidecar_has_metadata(expected_meta_full)
+                            ):
+                                write_module_hash(expected_meta_full, content)
+                                hash_stamped += 1
+                                continue
 
                         metadata = meta_caller(path=rel_file_path, content=content)
 
@@ -394,7 +435,7 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
 
                         writer_ok = True
                         try:
-                            meta_writer(metadata, rel_file_path)
+                            meta_writer(metadata, rel_file_path, content=content)
                         except Exception as e:
                             writer_ok = False
                             errors.append(f"meta_writer failed for {rel_file_path}: {e}")
@@ -407,15 +448,20 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                                 metadata=metadata,
                                 expected_meta_full=expected_meta_full,
                                 rel_file_path=rel_file_path,
+                                content=content,
                             )
                         elif overwrite and writer_ok:
                             _write_metadata_fallback(
                                 metadata=metadata,
                                 expected_meta_full=expected_meta_full,
                                 rel_file_path=rel_file_path,
+                                content=content,
                             )
 
-                        generated += 1
+                        if had_sidecar:
+                            regenerated += 1
+                        else:
+                            generated += 1
 
                     except Exception as e:
                         failed += 1
@@ -448,6 +494,8 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
         f"scanned={scanned}, "
         f"existing={existing}, "
         f"generated={generated}, "
+        f"regenerated={regenerated}, "
+        f"hash_stamped={hash_stamped}, "
         f"removed={removed}, "
         f"skipped={skipped}, "
         f"failed={failed}"

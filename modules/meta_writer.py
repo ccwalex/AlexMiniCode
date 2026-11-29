@@ -8,13 +8,15 @@ MODULE_METADATA = {
             "inputs": {
                 "metadata": "dict, metadata from meta_caller",
                 "file_path": "str, path to the module file",
-                "output_path": "str or None, path to write"
+                "output_path": "str or None, path to write",
+                "content": "str or None, source content for SHA-256 sidecar hash"
             },
             "outputs": "None"
         }
     ]
 }
 
+import hashlib
 import os
 import json
 from cfg import CFG
@@ -22,6 +24,42 @@ from track_folders import TrackFolders
 
 
 METADATA_KEYS = ("name", "type", "description", "functions", "path")
+
+
+def hash_module_content(content: str) -> str:
+    return hashlib.sha256(str(content).encode("utf-8")).hexdigest()
+
+
+def hash_path_for_sidecar(sidecar_path: str) -> str:
+    if sidecar_path.endswith(".txt"):
+        return sidecar_path[:-4] + ".hash"
+    return sidecar_path + ".hash"
+
+
+def read_module_hash(sidecar_path: str) -> str | None:
+    hash_path = hash_path_for_sidecar(sidecar_path)
+    if not os.path.isfile(hash_path):
+        return None
+    try:
+        with open(hash_path, "r", encoding="utf-8") as f:
+            stored = f.read().strip()
+        return stored or None
+    except Exception:
+        return None
+
+
+def write_module_hash(sidecar_path: str, content: str) -> None:
+    hash_path = hash_path_for_sidecar(sidecar_path)
+    os.makedirs(os.path.dirname(hash_path) or ".", exist_ok=True)
+    digest = hash_module_content(content)
+    with open(hash_path, "w", encoding="utf-8") as f:
+        f.write(digest + "\n")
+
+
+def _read_source_for_hash(project_root: str, relative_path: str) -> str:
+    abs_path = os.path.join(project_root, relative_path)
+    with open(abs_path, "r", encoding="utf-8") as f:
+        return f.read()
 
 
 def _normalize_rel(path):
@@ -212,7 +250,12 @@ def _find_tracked_metadata_output(file_path):
     return os.path.abspath(os.path.join(project_root, output_rel))
 
 
-def meta_writer(metadata: dict, file_path: str, output_path: str | None = None) -> None:
+def meta_writer(
+    metadata: dict,
+    file_path: str,
+    output_path: str | None = None,
+    content: str | None = None,
+) -> None:
     project_root = CFG.PROJECT_ROOT
 
     abs_file_path = os.path.abspath(os.path.join(project_root, file_path))
@@ -235,6 +278,10 @@ def meta_writer(metadata: dict, file_path: str, output_path: str | None = None) 
 
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+    if content is None:
+        content = _read_source_for_hash(project_root, relative_path)
+    write_module_hash(output_path, content)
 
 
 if __name__ == "__main__":
@@ -281,4 +328,37 @@ if __name__ == "__main__":
     assert from_wrapper["name"] == "wrapped"
     assert from_wrapper["path"] == "code/wrapped.py"
     assert "llm_source" not in from_wrapper
+
+    import shutil
+    import tempfile
+
+    tmp = tempfile.mkdtemp(prefix="meta_writer_hash_")
+    try:
+        old_root = CFG.PROJECT_ROOT
+        CFG.PROJECT_ROOT = tmp
+        src_dir = os.path.join(tmp, "code")
+        os.makedirs(src_dir, exist_ok=True)
+        source_body = "print('hash_test')\n"
+        src_path = os.path.join(src_dir, "sample.py")
+        with open(src_path, "w", encoding="utf-8") as handle:
+            handle.write(source_body)
+        sidecar = os.path.join(tmp, "agent_memory", "meta", "sample.py.txt")
+        meta_writer(
+            {
+                "name": "sample",
+                "type": "function",
+                "description": "demo",
+                "functions": [{"name": "sample", "inputs": {}, "outputs": "None"}],
+            },
+            "code/sample.py",
+            output_path=sidecar,
+            content=source_body,
+        )
+        hash_file = hash_path_for_sidecar(sidecar)
+        assert os.path.isfile(hash_file)
+        assert read_module_hash(sidecar) == hash_module_content(source_body)
+    finally:
+        CFG.PROJECT_ROOT = old_root
+        shutil.rmtree(tmp, ignore_errors=True)
+
     print("META_WRITER SANITIZE SELF TEST PASSED")

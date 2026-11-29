@@ -87,7 +87,7 @@ def refresh_after_file_change(path, run_state=None, code_type=None):
         return result
 
     try:
-        meta_writer(metadata, path)
+        meta_writer(metadata, path, content=content)
         result["metadata_written"] = True
     except Exception as e:
         record(False, f"meta_writer raised exception: {str(e)}")
@@ -127,7 +127,7 @@ if __name__ == "__main__":
     globals()["read_file"] = lambda p: (True, "print('hello')")
     globals()["infer_code_type"] = lambda p, c: "py"
     globals()["meta_caller"] = lambda p, c: {"name": "example", "type": "function"}
-    globals()["meta_writer"] = lambda m, p: None
+    globals()["meta_writer"] = lambda m, p, content=None: None
     globals()["update_registry"] = lambda: (True, "ok")
 
     fake_run_state = FakeRunState()
