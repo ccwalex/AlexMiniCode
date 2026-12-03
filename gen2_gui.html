@@ -85,6 +85,7 @@ button:disabled{opacity:.55;cursor:wait}
     <button class="tab active" id="tabExecution" onclick="switchMode('execution')">Execution</button>
     <button class="tab" id="tabPlanning" onclick="switchMode('planning')">Planning</button>
     <button class="secondary" onclick="openModelConfig()">Model Config</button>
+    <button class="secondary" onclick="openDockerConfig()">Docker Config</button>
     <button class="secondary" onclick="openOpenCodeConfig()">OpenCode Go</button>
     <button class="secondary" onclick="openGitHubConfig()">GitHub</button>
     <button class="danger" id="btnShutdown" onclick="shutdownServer()">Shutdown</button>
@@ -109,6 +110,14 @@ button:disabled{opacity:.55;cursor:wait}
 </div>
 <div class="small" style="margin-top:10px">Subagents (per job). Defaults preset from Model Config. Used when the planner calls /subagent.</div>
 <div id="jobSubagentConfig"></div>
+<div class="small" style="margin-top:10px">Shell target (per job). Defaults from Docker Config. Docker mode runs /shell via <code>docker exec</code> into a running container.</div>
+<div class="row4">
+<div><label>Shell mode</label><select id="jobShellMode" onchange="onJobShellModeChange()"><option value="host" selected>host</option><option value="docker">docker</option></select></div>
+<div><label>Container</label><select id="jobDockerContainer" disabled></select></div>
+<div><label>Workdir (optional)</label><input id="jobDockerWorkdir" placeholder="/workspace" disabled></div>
+<div class="small" style="align-self:end;padding-bottom:6px"><button type="button" class="secondary" onclick="refreshJobDockerPicker()">Refresh containers</button></div>
+</div>
+<div id="jobDockerHint" class="small muted"></div>
 <label>Shell instructions</label>
 <textarea id="shellPrompt" rows="4">Allow creating and editing project files.
 Allow running Python scripts.
@@ -247,6 +256,28 @@ Do not allow shell redirection for file writes.</textarea>
 </div>
 </div>
 
+<div id="dockerModal" class="modal-backdrop">
+<div class="modal wide">
+<h2>Docker Config</h2>
+<div class="small">Choose which running containers appear in the job submit dropdown. Preferences are stored in <code>agent_memory/docker_config.json</code>. Commands use <code>docker exec</code> only (containers must already be running).</div>
+<div id="dockerConfigStatus" class="small"></div>
+<div style="margin-top:8px">
+<label class="small">Default container for new jobs</label>
+<select id="dockerDefaultContainer"><option value="">(none)</option></select>
+</div>
+<div class="catalog-head" style="margin-top:12px">
+<h3>Running containers</h3>
+<button type="button" class="secondary" onclick="refreshDockerConfigDialog()">Refresh</button>
+</div>
+<table class="config-table">
+<thead><tr><th>Use in jobs</th><th>Name</th><th>Image</th><th>Status</th><th>Workdir override</th></tr></thead>
+<tbody id="dockerConfigRows"></tbody>
+</table>
+<button class="good" onclick="saveDockerConfig()">Save</button>
+<button class="secondary" onclick="closeDockerConfig()">Close</button>
+</div>
+</div>
+
 <div id="opencodeModal" class="modal-backdrop">
 <div class="modal">
 <h2>OpenCode Go</h2>
@@ -318,6 +349,7 @@ let selectedDecisions=new Set(), discussionSession=null, injectedEntries=[], dis
 let modelConfigState=null, modelOptionsCache={}, cursorCatalogCache=null;
 let opencodeState=null;
 let githubState=null;
+let dockerConfigState=null;
 
 async function api(p,o={}){
   const opts={cache:'no-store',...o};
@@ -477,8 +509,141 @@ async function loadModelConfigSummary(){
     modelConfigState=d;
     applyModelSummaries(d.summary||{});
     await applyJobPlannerDefaults(d.config?.roles?.main_planner||d.summary?.main_planner);
+    await refreshJobDockerPicker();
   }catch(e){
     discSettingsSummary.textContent='failed to load';
+  }
+}
+
+function onJobShellModeChange(){
+  const docker=jobShellMode.value==='docker';
+  jobDockerContainer.disabled=!docker;
+  jobDockerWorkdir.disabled=!docker;
+  jobDockerHint.textContent=docker?'Pick an enabled running container from Docker Config.':'Commands run on the host project root.';
+}
+
+function collectShellExecutionPayload(){
+  const mode=jobShellMode.value||'host';
+  if(mode!=='docker') return {mode:'host'};
+  const container=jobDockerContainer.value.trim();
+  const workdir=jobDockerWorkdir.value.trim();
+  const out={mode:'docker',container};
+  if(workdir) out.workdir=workdir;
+  return out;
+}
+
+async function refreshJobDockerPicker(){
+  const hint=document.getElementById('jobDockerHint');
+  try{
+    const d=await api('/api/docker/containers');
+    if(!d.success){
+      hint.textContent=d.error||'Docker unavailable';
+      jobDockerContainer.innerHTML='<option value="">(docker unavailable)</option>';
+      return;
+    }
+    const items=Array.isArray(d.containers)?d.containers:[];
+    const prev=jobDockerContainer.value;
+    jobDockerContainer.innerHTML=items.length?items.map(c=>{
+      const name=String(c.name||c.id||'');
+      const img=String(c.image||'');
+      return `<option value="${esc(name)}">${esc(name)} — ${esc(img)}</option>`;
+    }).join(''):'<option value="">(no enabled running containers)</option>';
+    const def=String(d.default_container||'');
+    if(prev && [...jobDockerContainer.options].some(o=>o.value===prev)) jobDockerContainer.value=prev;
+    else if(def && [...jobDockerContainer.options].some(o=>o.value===def)) jobDockerContainer.value=def;
+    else if(items.length===1) jobDockerContainer.value=items[0].name||items[0].id;
+    const sel=items.find(c=>String(c.name||c.id)===jobDockerContainer.value);
+    if(sel?.preferred_workdir && !jobDockerWorkdir.value) jobDockerWorkdir.value=sel.preferred_workdir;
+    hint.textContent=items.length?`${items.length} enabled container(s) running.`:'Enable containers in Docker Config, or run host mode.';
+    onJobShellModeChange();
+  }catch(e){
+    hint.textContent='Failed to load containers: '+e.message;
+  }
+}
+
+function renderDockerConfigRows(containers, config){
+  const tbody=document.getElementById('dockerConfigRows');
+  const enabled=new Set((config?.enabled_containers)||[]);
+  const wmap=config?.workdir_by_container||{};
+  if(!containers.length){
+    tbody.innerHTML='<tr><td colspan="5" class="small">No running containers (or docker CLI unavailable).</td></tr>';
+    return;
+  }
+  tbody.innerHTML=containers.map(c=>{
+    const name=String(c.name||c.id||'');
+    const key=name;
+    const checked=enabled.has(name)||enabled.has(c.id)||c.enabled;
+    const wd=String(wmap[name]||wmap[c.id]||c.preferred_workdir||'');
+    return `<tr data-docker-name="${esc(name)}">
+<td><input type="checkbox" class="docker-enabled" ${checked?'checked':''}></td>
+<td><code>${esc(name)}</code></td>
+<td class="small">${esc(c.image||'')}</td>
+<td class="small">${esc(c.status||'')}</td>
+<td><input type="text" class="docker-workdir" value="${esc(wd)}" placeholder="optional"></td>
+</tr>`;
+  }).join('');
+}
+
+function collectDockerConfigFromUI(){
+  const enabled=[];
+  const workdir_by_container={};
+  document.querySelectorAll('#dockerConfigRows tr[data-docker-name]').forEach(row=>{
+    const name=row.dataset.dockerName;
+    if(row.querySelector('.docker-enabled')?.checked) enabled.push(name);
+    const wd=row.querySelector('.docker-workdir')?.value.trim();
+    if(wd) workdir_by_container[name]=wd;
+  });
+  return {
+    enabled_containers:enabled,
+    default_container:document.getElementById('dockerDefaultContainer').value.trim(),
+    workdir_by_container,
+  };
+}
+
+function populateDockerDefaultSelect(containers, config){
+  const sel=document.getElementById('dockerDefaultContainer');
+  const prev=sel.value;
+  const names=(containers||[]).map(c=>String(c.name||c.id||'')).filter(Boolean);
+  sel.innerHTML='<option value="">(none)</option>'+names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  const def=String(config?.default_container||'');
+  if(def && names.includes(def)) sel.value=def;
+  else if(prev && names.includes(prev)) sel.value=prev;
+}
+
+async function refreshDockerConfigDialog(){
+  const status=document.getElementById('dockerConfigStatus');
+  status.textContent='Refreshing...';
+  try{
+    dockerConfigState=await api('/api/docker/config');
+    const containers=dockerConfigState.containers||[];
+    const config=dockerConfigState.config||{};
+    renderDockerConfigRows(containers, config);
+    populateDockerDefaultSelect(containers, config);
+    status.textContent=dockerConfigState.error?`Docker: ${dockerConfigState.error}`:`${containers.length} running container(s).`;
+  }catch(e){
+    status.textContent='Failed: '+e.message;
+  }
+}
+
+async function openDockerConfig(){
+  document.getElementById('dockerModal').classList.add('open');
+  await refreshDockerConfigDialog();
+}
+
+function closeDockerConfig(){
+  document.getElementById('dockerModal').classList.remove('open');
+}
+
+async function saveDockerConfig(){
+  const status=document.getElementById('dockerConfigStatus');
+  try{
+    const config=collectDockerConfigFromUI();
+    const d=await api('/api/docker/config/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config})});
+    dockerConfigState={...dockerConfigState,config:d.config};
+    status.textContent='Saved.';
+    await refreshJobDockerPicker();
+  }catch(e){
+    status.textContent='Save failed: '+e.message;
   }
 }
 
@@ -1069,7 +1234,7 @@ function toggleQueuedJob(id,checked){
   if(checked) selectedQueuedJobs.add(id);
   else selectedQueuedJobs.delete(id);
 }
-async function submitJob(){const text=document.getElementById('prompt').value.trim();if(!text){alert('Prompt required');return}const modelSel=readModelSelection(jobModel);const payload={prompt:text,llm_source:jobSource.value,model:modelSel.model,effort:jobEffort.value,max_tokens:parseInt(jobMaxTokens.value||'16384',10),shell_instruction_prompt:shellPrompt.value,selected_files:[...selectedFiles],selected_registry_groups:[...selectedGroups],role_overrides:collectJobRoleOverrides()};if(jobSource.value==='cursor' && modelSel.cursor_params) payload.cursor_params=modelSel.cursor_params;const d=await api('/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});selectedJob=d.job_id;document.getElementById('prompt').value='';await refreshEverything()}
+async function submitJob(){const text=document.getElementById('prompt').value.trim();if(!text){alert('Prompt required');return}if(jobShellMode.value==='docker' && !jobDockerContainer.value.trim()){alert('Select a docker container or switch shell mode to host.');return}const modelSel=readModelSelection(jobModel);const payload={prompt:text,llm_source:jobSource.value,model:modelSel.model,effort:jobEffort.value,max_tokens:parseInt(jobMaxTokens.value||'16384',10),shell_instruction_prompt:shellPrompt.value,selected_files:[...selectedFiles],selected_registry_groups:[...selectedGroups],role_overrides:collectJobRoleOverrides(),shell_execution:collectShellExecutionPayload()};if(jobSource.value==='cursor' && modelSel.cursor_params) payload.cursor_params=modelSel.cursor_params;const d=await api('/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});selectedJob=d.job_id;document.getElementById('prompt').value='';await refreshEverything()}
 async function refreshEverything(){
   if(refreshInFlight) return;
   refreshInFlight=true;

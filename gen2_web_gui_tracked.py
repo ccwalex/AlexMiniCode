@@ -1080,12 +1080,23 @@ def normalize_submission(data):
         merged_overrides[role]=_normalize_role_entry(merged, role)
     if merged_overrides:
         out['role_overrides']=normalize_role_overrides(merged_overrides)
+    raw_shell = data.get('shell_execution') if isinstance(data.get('shell_execution'), dict) else {}
+    if not raw_shell:
+        mode_hint = str(data.get('shell_mode') or data.get('shell_target') or '').strip().lower()
+        container_hint = str(data.get('docker_container') or data.get('container') or '').strip()
+        workdir_hint = str(data.get('docker_workdir') or data.get('workdir') or '').strip()
+        if mode_hint or container_hint:
+            raw_shell = {'mode': mode_hint or 'host', 'container': container_hint, 'workdir': workdir_hint}
+    ensure_module_path()
+    from modules.docker_exec import normalize_shell_execution
+    out['shell_execution'] = normalize_shell_execution(raw_shell if raw_shell else {'mode': 'host'})
     return out
 # jobs
 def create_job(config):
     with _jobs_lock:
         ensure_storage(); jid='job_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8]; d=job_dir(jid); d.mkdir(parents=True,exist_ok=False); t=now()
-        st={'job_id':jid,'status':'queued','success':None,'created_at':t,'updated_at':t,'started_at':None,'ended_at':None,'pid':None,'reason':'queued','llm_source':config.get('llm_source'),'model':config.get('model'),'effort':config.get('effort'),'max_tokens':config.get('max_tokens'),'task_preview':config.get('original_prompt',config.get('task',''))[:300]}
+        shell_exec=config.get('shell_execution') if isinstance(config.get('shell_execution'),dict) else {}
+        st={'job_id':jid,'status':'queued','success':None,'created_at':t,'updated_at':t,'started_at':None,'ended_at':None,'pid':None,'reason':'queued','llm_source':config.get('llm_source'),'model':config.get('model'),'effort':config.get('effort'),'max_tokens':config.get('max_tokens'),'task_preview':config.get('original_prompt',config.get('task',''))[:300],'shell_mode':shell_exec.get('mode') or 'host','docker_container':shell_exec.get('container') or None}
         write_json(d/'config.json',config); write_json(d/'status.json',st); write_text(d/'stdout.log',''); write_text(d/'stderr.log',''); write_text(d/'task.txt',config.get('task',''))
         q=load_queue(); q.append(jid); save_queue(q); return jid
 def refresh_current():
@@ -1601,6 +1612,22 @@ def model_config_save(data):
         config = data
     saved = save_model_config(config)
     return {'success': True, 'config': saved}
+def docker_config_bootstrap():
+    ensure_module_path()
+    from modules.docker_exec import bootstrap_docker_api
+    return bootstrap_docker_api()
+def docker_config_save(data):
+    ensure_module_path()
+    from modules.docker_exec import save_docker_config
+    config = data.get('config') if isinstance(data, dict) else {}
+    if not config:
+        config = data
+    saved = save_docker_config(config)
+    return {'success': True, 'config': saved}
+def docker_containers_api():
+    ensure_module_path()
+    from modules.docker_exec import containers_for_job_picker
+    return containers_for_job_picker()
 def model_config_list_models(source):
     ensure_module_path()
     from modules.list_llm_models import list_models_for_source
@@ -1636,6 +1663,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/subagent/status': return jresp(self,subagent_status())
             if path=='/api/discussion/context': return jresp(self,discussion_bootstrap())
             if path=='/api/model_config': return jresp(self,model_config_bootstrap())
+            if path=='/api/docker/config': return jresp(self,docker_config_bootstrap())
+            if path=='/api/docker/containers': return jresp(self,docker_containers_api())
             if path=='/api/github': return jresp(self,github_bootstrap_api())
             if path=='/api/opencode': return jresp(self,opencode_bootstrap_api())
             q=urlparse(self.path).query
@@ -1709,6 +1738,8 @@ class Handler(BaseHTTPRequestHandler):
                 return jresp(self, discussion_skip_resolve())
             if path=='/api/model_config/save':
                 return jresp(self, model_config_save(data))
+            if path=='/api/docker/config/save':
+                return jresp(self, docker_config_save(data))
             if path=='/api/git': return jresp(self,git_action(data))
             if path=='/api/opencode/save': return jresp(self, opencode_save_api(data))
             if path=='/api/github/save': return jresp(self,github_save_api(data))

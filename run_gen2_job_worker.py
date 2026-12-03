@@ -198,6 +198,12 @@ def run_job(job_dir):
 
             os.environ["GEN2_JOB_DIR"] = str(job_dir)
             try:
+                from modules.docker_exec import apply_shell_execution_env
+
+                apply_shell_execution_env(config.get("shell_execution"))
+            except Exception:
+                pass
+            try:
                 from modules.job_progress import emit
 
                 emit(

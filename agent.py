@@ -31,6 +31,7 @@ def run_task(
     llm_source=None,
     cursor_params=None,
     shell_instruction_prompt="",
+    shell_execution=None,
     max_iterations=None,
     max_feedback_loops=None,
     max_retries=None,
@@ -43,6 +44,14 @@ def run_task(
     Gen2 is default.
     Gen1 remains optionally available if modules.run_task exists.
     """
+
+    if shell_execution:
+        try:
+            from modules.docker_exec import apply_shell_execution_env, normalize_shell_execution
+
+            apply_shell_execution_env(normalize_shell_execution(shell_execution, validate_running=False))
+        except Exception:
+            pass
 
     if use_v2:
         return run_task_v2(

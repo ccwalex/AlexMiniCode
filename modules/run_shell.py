@@ -3,6 +3,7 @@ import re
 import subprocess
 
 from cfg import CFG
+from docker_exec import maybe_wrap_for_job
 
 
 MODULE_METADATA = {
@@ -49,6 +50,8 @@ def run_shell(cmd, run_id):
     # -------- AUTO SCHEDULING --------
     if any(cmd.strip().startswith(p) for p in CFG.HEAVY_COMMAND_PREFIXES):
         cmd = f"chrt -r 1 {cmd}"
+
+    cmd = maybe_wrap_for_job(cmd)
 
     print(f"\n[EXEC CMD] {cmd}")
 
