@@ -2,9 +2,11 @@ Module metadata is written by the meta_writer pipeline after tracked file change
 It is stored as JSON sidecars under agent_memory/meta/ and aggregated into
 agent_memory/core/metadata.json. Do not embed metadata dictionaries in source files.
 
-Each metadata sidecar has a sibling .hash file (e.g. foo.py.txt and foo.py.hash)
-containing one line: SHA-256 hex of the source file contents. Hashes are not part
-of the sidecar JSON and are not included in metadata.json or job prompts.
+Source content hashes live under agent_memory/core/module_hashes/, mirroring the
+project-relative source path (e.g. modules/foo.py.hash). They are one-line SHA-256
+hex files, not part of the sidecar JSON, metadata.json, or job prompts.
+Legacy installs may still have sibling .hash files next to metadata sidecars; those
+are read once for compatibility then replaced on the next stamp.
 On registry refresh, existing sidecars without a .hash file get a hash stamped from
 the current source snapshot (no metadata LLM regen); mismatched hashes trigger regen.
 

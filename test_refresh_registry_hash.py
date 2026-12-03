@@ -54,7 +54,8 @@ def _layout_project(root: str, source_body: str, *, hash_value: str | None) -> s
         )
 
     if hash_value is not None:
-        hash_path = meta_writer.hash_path_for_sidecar(sidecar)
+        hash_path = meta_writer.hash_path_for_source(rel_source)
+        os.makedirs(os.path.dirname(hash_path), exist_ok=True)
         with open(hash_path, "w", encoding="utf-8") as handle:
             handle.write(hash_value + "\n")
 
@@ -128,7 +129,8 @@ class RefreshRegistryHashTests(unittest.TestCase):
         self.assertEqual(meta_calls, [])
         self.assertIn("hash_stamped=1", summary)
         self.assertEqual(
-            meta_writer.read_module_hash(sidecar), meta_writer.hash_module_content(body)
+            meta_writer.read_module_hash("code/sample.py"),
+            meta_writer.hash_module_content(body),
         )
 
     def test_stale_hash_regenerates_metadata(self):
@@ -158,7 +160,10 @@ class RefreshRegistryHashTests(unittest.TestCase):
         self.assertEqual(len(meta_calls), 1)
         self.assertIn("regenerated=1", summary)
         sidecar = os.path.join(self.tmp, "agent_memory", "meta", "code", "sample.py.txt")
-        self.assertEqual(meta_writer.read_module_hash(sidecar), meta_writer.hash_module_content(body))
+        self.assertEqual(
+            meta_writer.read_module_hash("code/sample.py"),
+            meta_writer.hash_module_content(body),
+        )
 
 
 if __name__ == "__main__":

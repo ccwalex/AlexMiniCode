@@ -65,7 +65,7 @@ class RegistryPassTests(unittest.TestCase):
                 "path": path,
             }
 
-        def fake_meta_writer(metadata, path):
+        def fake_meta_writer(metadata, path, content=None):
             return None
 
         self.patches = [
@@ -77,6 +77,15 @@ class RegistryPassTests(unittest.TestCase):
         ]
         for p in self.patches:
             p.start()
+
+        import meta_writer
+
+        with open(self.src_file, "r", encoding="utf-8") as handle:
+            source_body = handle.read()
+        hash_path = meta_writer.hash_path_for_source("code/example.py")
+        os.makedirs(os.path.dirname(hash_path), exist_ok=True)
+        with open(hash_path, "w", encoding="utf-8") as handle:
+            handle.write(meta_writer.hash_module_content(source_body) + "\n")
 
     def tearDown(self):
         for p in reversed(self.patches):
@@ -101,7 +110,7 @@ class RegistryPassTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(self.meta_calls, ["code/example.py"])
         self.assertEqual(self._sidecar()["name"], "new_example")
-        self.assertIn("generated=1", msg)
+        self.assertIn("regenerated=1", msg)
         self.assertIn("existing=0", msg)
 
     def test_refresh_keeps_old_sidecar_on_generate_failure(self):

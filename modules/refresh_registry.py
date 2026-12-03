@@ -23,7 +23,7 @@ from meta_writer import (
     hash_module_content,
     read_module_hash,
     write_module_hash,
-    hash_path_for_sidecar,
+    remove_module_hash,
 )
 from read_file import read_file
 from cfg import CFG
@@ -132,7 +132,7 @@ def _write_metadata_fallback(metadata, expected_meta_full, rel_file_path, conten
         json.dump(data, f, indent=2, ensure_ascii=False)
 
     if content is not None:
-        write_module_hash(expected_meta_full, content)
+        write_module_hash(rel_file_path, content)
 
 
 def _normalize_rel(path):
@@ -241,9 +241,10 @@ def _prune_stale_sidecars(abs_folder_path, abs_meta_dir):
 
             try:
                 os.remove(meta_file_path)
-                hash_path = hash_path_for_sidecar(meta_file_path)
-                if os.path.isfile(hash_path):
-                    os.remove(hash_path)
+                source_rel = _normalize_rel(
+                    os.path.relpath(source_full, CFG.PROJECT_ROOT)
+                )
+                remove_module_hash(source_rel, legacy_sidecar_path=meta_file_path)
                 removed += 1
                 _remove_empty_sidecar_parents(meta_file_path, abs_meta_dir)
             except Exception as e:
@@ -405,7 +406,12 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                         if not overwrite:
                             current_hash = hash_module_content(content)
                             stored_hash = (
-                                read_module_hash(expected_meta_full) if exists else None
+                                read_module_hash(
+                                    rel_file_path,
+                                    legacy_sidecar_path=expected_meta_full,
+                                )
+                                if exists
+                                else None
                             )
 
                             if exists and stored_hash == current_hash:
@@ -417,7 +423,7 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                                 and stored_hash is None
                                 and _sidecar_has_metadata(expected_meta_full)
                             ):
-                                write_module_hash(expected_meta_full, content)
+                                write_module_hash(rel_file_path, content)
                                 hash_stamped += 1
                                 continue
 

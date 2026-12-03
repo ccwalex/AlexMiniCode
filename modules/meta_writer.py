@@ -24,36 +24,82 @@ from track_folders import TrackFolders
 
 
 METADATA_KEYS = ("name", "type", "description", "functions", "path")
+MODULE_HASHES_REL = os.path.join("agent_memory", "core", "module_hashes")
 
 
 def hash_module_content(content: str) -> str:
     return hashlib.sha256(str(content).encode("utf-8")).hexdigest()
 
 
-def hash_path_for_sidecar(sidecar_path: str) -> str:
+def _legacy_hash_path_for_sidecar(sidecar_path: str) -> str:
     if sidecar_path.endswith(".txt"):
         return sidecar_path[:-4] + ".hash"
     return sidecar_path + ".hash"
 
 
-def read_module_hash(sidecar_path: str) -> str | None:
-    hash_path = hash_path_for_sidecar(sidecar_path)
-    if not os.path.isfile(hash_path):
-        return None
-    try:
-        with open(hash_path, "r", encoding="utf-8") as f:
-            stored = f.read().strip()
-        return stored or None
-    except Exception:
-        return None
+def hash_path_for_source(source_rel_path: str) -> str:
+    normalized = _normalize_rel(source_rel_path)
+    project_root = CFG.PROJECT_ROOT
+    return os.path.join(project_root, MODULE_HASHES_REL, normalized + ".hash")
 
 
-def write_module_hash(sidecar_path: str, content: str) -> None:
-    hash_path = hash_path_for_sidecar(sidecar_path)
-    os.makedirs(os.path.dirname(hash_path) or ".", exist_ok=True)
+def read_module_hash(source_rel_path: str, legacy_sidecar_path: str | None = None) -> str | None:
+    def _read_file(path):
+        if not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                stored = handle.read().strip()
+            return stored or None
+        except Exception:
+            return None
+
+    stored = _read_file(hash_path_for_source(source_rel_path))
+    if stored:
+        return stored
+
+    if legacy_sidecar_path:
+        return _read_file(_legacy_hash_path_for_sidecar(legacy_sidecar_path))
+    return None
+
+
+def write_module_hash(source_rel_path: str, content: str) -> None:
+    hash_path = hash_path_for_source(source_rel_path)
+    os.makedirs(os.path.dirname(hash_path), exist_ok=True)
     digest = hash_module_content(content)
-    with open(hash_path, "w", encoding="utf-8") as f:
-        f.write(digest + "\n")
+    with open(hash_path, "w", encoding="utf-8") as handle:
+        handle.write(digest + "\n")
+
+
+def remove_module_hash(source_rel_path: str, legacy_sidecar_path: str | None = None) -> None:
+    hash_path = hash_path_for_source(source_rel_path)
+    if os.path.isfile(hash_path):
+        os.remove(hash_path)
+    _remove_empty_hash_parents(hash_path)
+
+    if legacy_sidecar_path:
+        legacy_path = _legacy_hash_path_for_sidecar(legacy_sidecar_path)
+        if os.path.isfile(legacy_path):
+            os.remove(legacy_path)
+
+
+def _remove_empty_hash_parents(hash_file_path: str) -> None:
+    project_root = os.path.abspath(CFG.PROJECT_ROOT)
+    hashes_root = os.path.abspath(os.path.join(project_root, MODULE_HASHES_REL))
+    parent = os.path.dirname(os.path.abspath(hash_file_path))
+
+    while parent and os.path.abspath(parent) != hashes_root:
+        try:
+            common = os.path.commonpath([parent, hashes_root])
+        except Exception:
+            break
+        if common != hashes_root:
+            break
+        try:
+            os.rmdir(parent)
+        except OSError:
+            break
+        parent = os.path.dirname(parent)
 
 
 def _read_source_for_hash(project_root: str, relative_path: str) -> str:
@@ -281,7 +327,7 @@ def meta_writer(
 
     if content is None:
         content = _read_source_for_hash(project_root, relative_path)
-    write_module_hash(output_path, content)
+    write_module_hash(relative_path, content)
 
 
 if __name__ == "__main__":
@@ -354,9 +400,9 @@ if __name__ == "__main__":
             output_path=sidecar,
             content=source_body,
         )
-        hash_file = hash_path_for_sidecar(sidecar)
+        hash_file = hash_path_for_source("code/sample.py")
         assert os.path.isfile(hash_file)
-        assert read_module_hash(sidecar) == hash_module_content(source_body)
+        assert read_module_hash("code/sample.py") == hash_module_content(source_body)
     finally:
         CFG.PROJECT_ROOT = old_root
         shutil.rmtree(tmp, ignore_errors=True)
