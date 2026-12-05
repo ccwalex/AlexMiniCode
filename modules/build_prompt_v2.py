@@ -6,6 +6,7 @@ from render_file_context import get_drop_cache_endpoint_doc
 from conflict import get_conflict_endpoint_doc
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
 from subagent_capabilities import allowed_endpoints, normalize_subagent_role
+from llm_memory import format_llm_memory_list_for_prompt
 
 MODULE_METADATA = {
     "name": "build_prompt_v2",
@@ -242,7 +243,7 @@ def build_prompt_v2(
         return content if success else ""
 
     principles = safe_read("agent_memory/core/principles.md")
-    memory = safe_read("agent_memory/reasoning/llm_memory.json")
+    memory = format_llm_memory_list_for_prompt()
     subagent_doc = ""
     subagent_output_rules = ""
     try:

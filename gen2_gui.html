@@ -84,6 +84,7 @@ button:disabled{opacity:.55;cursor:wait}
   <div class="tabs">
     <button class="tab active" id="tabExecution" onclick="switchMode('execution')">Execution</button>
     <button class="tab" id="tabPlanning" onclick="switchMode('planning')">Planning</button>
+    <button class="tab" id="tabInspection" onclick="switchMode('inspection')">Memory</button>
     <button class="secondary" onclick="openModelConfig()">Model Config</button>
     <button class="secondary" onclick="openDockerConfig()">Docker Config</button>
     <button class="secondary" onclick="openOpenCodeConfig()">OpenCode Go</button>
@@ -218,6 +219,50 @@ Do not allow shell redirection for file writes.</textarea>
 <button id="discSendBtn" onclick="sendDiscussion()">Send</button>
 <button id="discEndBtn" class="secondary" onclick="sendDiscussionEnd()">Send [END]</button>
 <div id="discBusy" class="small" style="display:none">Waiting for the discussion model…</div>
+</div>
+</div>
+</div>
+
+<div id="inspectionMode" class="mode-panel">
+<div class="plan-app" style="grid-template-columns:minmax(320px,1fr) minmax(420px,1fr)">
+<div class="panel">
+<h2>llm_memory</h2>
+<div class="small">Active entries (stable indices). Dropped entries are hidden until you reload after an inspection job.</div>
+<button class="secondary" onclick="loadLlmMemory()">Reload list</button>
+<pre id="inspMemoryList" class="box small" style="max-height:calc(100vh - 220px);white-space:pre-wrap"></pre>
+</div>
+<div class="panel">
+<h2>Memory inspection job</h2>
+<div class="small">Queued like Execution jobs. Planner may use /read, /shell, /subagent, and /drop_memory.</div>
+<label>Optional notes</label>
+<textarea id="inspNotes" rows="4" placeholder="Focus areas, known stale lessons, or constraints..."></textarea>
+<div class="row4">
+<div><label>Source</label><select id="inspSource" onchange="onInspSourceChange()"><option value="opencode">OpenCode Go</option><option value="cursor">cursor CLI</option></select></div>
+<div><label>Model</label><select id="inspModel"></select></div>
+<div><label>Effort</label><select id="inspEffort"><option value="l" selected>low</option><option value="m">medium</option><option value="h">high</option></select></div>
+<div><label>Max tokens</label><input id="inspMaxTokens" type="number" value="16384"></div>
+</div>
+<div class="small" style="margin-top:10px">Subagents (per job)</div>
+<div id="inspSubagentConfig"></div>
+<div class="small" style="margin-top:10px">Shell target (per job)</div>
+<div class="row4">
+<div><label>Shell mode</label><select id="inspShellMode" onchange="onInspShellModeChange()"><option value="host" selected>host</option><option value="docker">docker</option></select></div>
+<div><label>Container</label><select id="inspDockerContainer" disabled></select></div>
+<div><label>Workdir (optional)</label><input id="inspDockerWorkdir" placeholder="/workspace" disabled></div>
+<div class="small" style="align-self:end;padding-bottom:6px"><button type="button" class="secondary" onclick="refreshInspDockerPicker()">Refresh containers</button></div>
+</div>
+<div id="inspDockerHint" class="small muted"></div>
+<label>Shell instructions</label>
+<textarea id="inspShellPrompt" rows="4">Allow creating and editing project files.
+Allow running Python scripts.
+Do not allow deleting files unless explicitly requested.
+Do not allow shell redirection for file writes.</textarea>
+<button id="inspSubmitBtn" onclick="submitInspectionJob()">Start inspection</button>
+<div id="inspStatus" class="small muted"></div>
+<h3>Jobs &amp; logs</h3>
+<div class="small">Shares the global job queue. Select a job to tail logs (same as Execution).</div>
+<div id="inspJobs" class="box small"></div>
+<div id="inspLogStdout" class="log-stream small box" style="max-height:240px;overflow:auto"></div>
 </div>
 </div>
 </div>
@@ -485,9 +530,9 @@ async function onJobRoleSourceChange(roleId){
   await populateNamedModelSelect('jobRoleModel_'+jobRoleDomId(roleId), source, '');
 }
 
-function collectJobRoleOverrides(){
+function collectRoleOverridesFrom(containerSelector){
   const overrides={};
-  document.querySelectorAll('#jobSubagentConfig [data-job-role]').forEach(row=>{
+  document.querySelectorAll(`${containerSelector} [data-job-role]`).forEach(row=>{
     const role=row.dataset.jobRole;
     const source=row.querySelector('.job-role-source').value;
     const modelSel=readModelSelection(row.querySelector('.job-role-model'));
@@ -503,12 +548,180 @@ function collectJobRoleOverrides(){
   return overrides;
 }
 
+function collectJobRoleOverrides(){
+  return collectRoleOverridesFrom('#jobSubagentConfig');
+}
+
+function collectInspRoleOverrides(){
+  return collectRoleOverridesFrom('#inspSubagentConfig');
+}
+
+async function renderInspSubagentConfig(){
+  const box=document.getElementById('inspSubagentConfig');
+  if(!box) return;
+  const roles=jobSubagentRoles();
+  const cfg=modelConfigState?.config?.roles||{};
+  box.innerHTML=roles.map(r=>{
+    const id='insp_'+jobRoleDomId(r.id);
+    const entry=cfg[r.id]||{};
+    return `<div class="small" style="margin-top:8px">${esc(r.label||r.id)}</div>
+      <div class="row4" data-job-role="${esc(r.id)}">
+        <div><label>Source</label><select class="job-role-source" onchange="onInspRoleSourceChange('${esc(r.id)}')">
+          <option value="opencode" ${entry.source==='opencode'?'selected':''}>OpenCode Go</option>
+          <option value="cursor" ${entry.source==='cursor'?'selected':''}>cursor CLI</option>
+        </select></div>
+        <div><label>Model</label><select class="job-role-model" id="inspRoleModel_${id}"></select></div>
+        <div><label>Effort</label><select class="job-role-effort">
+          <option value="l" ${entry.effort==='l'?'selected':''}>low</option>
+          <option value="m" ${(!entry.effort||entry.effort==='m')?'selected':''}>medium</option>
+          <option value="h" ${entry.effort==='h'?'selected':''}>high</option>
+        </select></div>
+        <div><label>Max tokens</label><input class="job-role-max" type="number" value="${esc(entry.max_tokens||16384)}"></div>
+      </div>`;
+  }).join('');
+  for(const r of roles){
+    const entry=cfg[r.id]||{};
+    const domId='insp_'+jobRoleDomId(r.id);
+    await populateNamedModelSelect('inspRoleModel_'+domId, entry.source||'opencode', entry.model||'', entry.cursor_params||[]);
+  }
+}
+
+async function applyInspPlannerDefaults(entry){
+  entry=entry||modelConfigState?.config?.roles?.main_planner||modelConfigState?.summary?.main_planner||{};
+  const el=id=>document.getElementById(id);
+  if(!el('inspSource')) return;
+  el('inspSource').value=entry.source||'opencode';
+  el('inspEffort').value=entry.effort||'l';
+  el('inspMaxTokens').value=entry.max_tokens||16384;
+  await renderInspSubagentConfig();
+  await populateNamedModelSelect('inspModel', el('inspSource').value, entry.model||'mini', entry.cursor_params||[]);
+  await refreshInspDockerPicker();
+}
+
+async function onInspSourceChange(){
+  await populateNamedModelSelect('inspModel', document.getElementById('inspSource').value, '');
+}
+
+async function onInspRoleSourceChange(roleId){
+  const row=document.querySelector(`#inspSubagentConfig [data-job-role="${roleId}"]`);
+  if(!row) return;
+  const source=row.querySelector('.job-role-source').value;
+  await populateNamedModelSelect('inspRoleModel_insp_'+jobRoleDomId(roleId), source, '');
+}
+
+function onInspShellModeChange(){
+  const docker=document.getElementById('inspShellMode').value==='docker';
+  document.getElementById('inspDockerContainer').disabled=!docker;
+  document.getElementById('inspDockerWorkdir').disabled=!docker;
+  document.getElementById('inspDockerHint').textContent=docker?'Pick an enabled running container from Docker Config.':'Commands run on the host project root.';
+}
+
+function collectInspShellExecutionPayload(){
+  const mode=document.getElementById('inspShellMode').value||'host';
+  if(mode!=='docker') return {mode:'host'};
+  const container=document.getElementById('inspDockerContainer').value.trim();
+  const workdir=document.getElementById('inspDockerWorkdir').value.trim();
+  const out={mode:'docker',container};
+  if(workdir) out.workdir=workdir;
+  return out;
+}
+
+async function refreshInspDockerPicker(){
+  const hint=document.getElementById('inspDockerHint');
+  const sel=document.getElementById('inspDockerContainer');
+  if(!sel) return;
+  try{
+    const d=await api('/api/docker/containers');
+    if(!d.success){
+      hint.textContent=d.error||'Docker unavailable';
+      sel.innerHTML='<option value="">(docker unavailable)</option>';
+      return;
+    }
+    const items=Array.isArray(d.containers)?d.containers:[];
+    const prev=sel.value;
+    sel.innerHTML=items.length?items.map(c=>{
+      const name=String(c.name||c.id||'');
+      const img=String(c.image||'');
+      return `<option value="${esc(name)}">${esc(name)} — ${esc(img)}</option>`;
+    }).join(''):'<option value="">(no running containers)</option>';
+    if(prev && [...sel.options].some(o=>o.value===prev)) sel.value=prev;
+    onInspShellModeChange();
+  }catch(e){
+    hint.textContent=String(e.message||e);
+  }
+}
+
+async function loadLlmMemory(){
+  const pre=document.getElementById('inspMemoryList');
+  if(!pre) return;
+  try{
+    const d=await api('/api/llm_memory');
+    pre.textContent=d.formatted||'(empty)';
+  }catch(e){
+    pre.textContent='Failed to load: '+e.message;
+  }
+}
+
+function renderInspJobsPanel(){
+  const box=document.getElementById('inspJobs');
+  if(!box || !inspectionMode.classList.contains('active')) return;
+  const queuedSet=new Set(jobQueue);
+  box.innerHTML=jobsListCache.map(j=>{
+    const id=String(j.job_id||'');
+    const mem=j.job_mode==='memory_inspection' || String(j.task_preview||'').startsWith('[memory inspection]');
+    const sel=id===selectedJob?' style="outline:2px solid var(--accent)"':'';
+    return `<div class="job${sel}" onclick="selectInspJob('${esc(id)}')"><b>${esc(id)}</b> <span class="status-${esc(j.status||'unknown')}">[${esc(j.status||'unknown')}]</span>${mem?' <span class="muted">[inspection]</span>':''}<div class="muted">${esc(j.task_preview||'')}</div></div>`;
+  }).join('')||'<div class="muted">No jobs.</div>';
+  const mirror=document.getElementById('inspLogStdout');
+  const main=document.getElementById('logStdout');
+  if(mirror && main) mirror.textContent=main.textContent||'';
+}
+
+async function selectInspJob(id){
+  selectedJob=id;
+  await selectJob(id);
+  renderInspJobsPanel();
+}
+
+async function submitInspectionJob(){
+  const st=document.getElementById('inspStatus');
+  if(document.getElementById('inspShellMode').value==='docker' && !document.getElementById('inspDockerContainer').value.trim()){
+    alert('Select a docker container or switch shell mode to host.');
+    return;
+  }
+  const modelSel=readModelSelection(document.getElementById('inspModel'));
+  const payload={
+    job_mode:'memory_inspection',
+    inspection_notes:document.getElementById('inspNotes').value.trim(),
+    prompt:'',
+    llm_source:document.getElementById('inspSource').value,
+    model:modelSel.model,
+    effort:document.getElementById('inspEffort').value,
+    max_tokens:parseInt(document.getElementById('inspMaxTokens').value||'16384',10),
+    shell_instruction_prompt:document.getElementById('inspShellPrompt').value,
+    role_overrides:collectInspRoleOverrides(),
+    shell_execution:collectInspShellExecutionPayload()
+  };
+  if(document.getElementById('inspSource').value==='cursor' && modelSel.cursor_params) payload.cursor_params=modelSel.cursor_params;
+  try{
+    st.textContent='Submitting...';
+    const d=await api('/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    selectedJob=d.job_id;
+    st.textContent='Queued job '+d.job_id;
+    await refreshEverything();
+    await loadLlmMemory();
+  }catch(e){
+    st.textContent='Submit failed: '+e.message;
+  }
+}
+
 async function loadModelConfigSummary(){
   try{
     const d=await api('/api/model_config');
     modelConfigState=d;
     applyModelSummaries(d.summary||{});
     await applyJobPlannerDefaults(d.config?.roles?.main_planner||d.summary?.main_planner);
+    await applyInspPlannerDefaults(d.config?.roles?.main_planner||d.summary?.main_planner);
     await refreshJobDockerPicker();
   }catch(e){
     discSettingsSummary.textContent='failed to load';
@@ -1104,9 +1317,15 @@ async function saveModelConfig(){
 function switchMode(mode){
   executionMode.classList.toggle('active', mode==='execution');
   planningMode.classList.toggle('active', mode==='planning');
+  inspectionMode.classList.toggle('active', mode==='inspection');
   tabExecution.classList.toggle('active', mode==='execution');
   tabPlanning.classList.toggle('active', mode==='planning');
+  tabInspection.classList.toggle('active', mode==='inspection');
   if(mode==='planning') loadDiscussion();
+  if(mode==='inspection'){
+    loadLlmMemory();
+    renderInspJobsPanel();
+  }
 }
 
 function counts(){fileCount.textContent=selectedFiles.size;regCount.textContent=selectedGroups.size}
@@ -1294,6 +1513,7 @@ async function loadJobs(){
     const fg=(id===currentJobId && j.status==='running')?' <span class="status-running">[current]</span>':'';
     return `<div class="job ${id===selectedJob?'selected':''}" onclick="selectJob('${esc(id)}')">${cb}<b>${esc(id)}</b> <span class="status-${esc(j.status||'unknown')}">[${esc(j.status||'unknown')}]</span>${fg}${bg}<div class="muted">${esc(j.task_preview||'')}</div><div class="muted">${esc(j.updated_at||'')}</div></div>`;
   }).join('')||'<div class="job">No jobs.</div>';
+  renderInspJobsPanel();
   return jobsListCache;
 }
 function updateSelectedJobHeader(id, row, jobStatus){
@@ -1812,11 +2032,12 @@ async function confirmResolved(){
 }
 
 pollTimer=setInterval(()=>{
-  if(!executionMode.classList.contains('active')) return;
+  if(!executionMode.classList.contains('active') && !inspectionMode.classList.contains('active')) return;
   if(refreshInFlight) return;
   refreshEverything();
 },POLL_INTERVAL_MS);
 renderJobSubagentConfig();
+renderInspSubagentConfig();
 refreshEverything();loadTracked();loadTree();loadModelConfigSummary();
 </script>
 </body>

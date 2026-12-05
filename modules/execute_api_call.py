@@ -7,6 +7,7 @@ from run_shell import run_shell
 from verify_write import verify_write
 from shell_verifier import shell_verifier
 from write_llm_memory import write_llm_memory
+from llm_memory import drop_llm_memory
 from refresh_after_file_change import refresh_after_file_change
 from request_feedback import request_feedback
 import traceback
@@ -478,10 +479,45 @@ def execute_api_call(
                 check=check,
                 confidence=confidence,
             )
-        
+            if run_state is not None and mem_res.get("success"):
+                run_state.add_llm_memory_mutation(
+                    "write",
+                    {
+                        "index": mem_res.get("index"),
+                        "issue": issue,
+                    },
+                )
+
             result["success"] = True
             result["output"] = mem_res
             return result
+
+        if url == "/drop_memory":
+            try:
+                subagent_depth = max(0, int(os.environ.get("AGENT_SUBAGENT_DEPTH", "0") or 0))
+            except Exception:
+                subagent_depth = 0
+            job_mode = str(os.environ.get("GEN2_JOB_MODE", "execution") or "execution").strip()
+            if subagent_depth >= 1:
+                result["error"] = "/drop_memory is not available to subagents"
+                return result
+            if job_mode != "memory_inspection":
+                result["error"] = (
+                    "/drop_memory is only available in memory_inspection jobs"
+                )
+                return result
+            indices = payload.get("indices", [])
+            drop_res = drop_llm_memory(indices)
+            if not drop_res.get("success"):
+                result["error"] = drop_res.get("error") or "drop_llm_memory failed"
+                result["output"] = drop_res
+                return result
+            if run_state is not None:
+                run_state.add_llm_memory_mutation("drop", {"dropped": drop_res.get("dropped")})
+            result["success"] = True
+            result["output"] = drop_res
+            return result
+
         if url == "/edit":
             path = payload.get("path")
 

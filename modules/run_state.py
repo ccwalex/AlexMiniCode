@@ -33,6 +33,7 @@ class RunState:
         self.shells = []
         self.scratchpads = []
         self.cache_drops = []
+        self.llm_memory_mutations = []
         self.verifier_decisions = []
         self.metadata_refreshes = []
         self.errors = []
@@ -113,6 +114,15 @@ class RunState:
             "remaining": remaining,
         }
         self.cache_drops.append(record)
+        return record
+
+    def add_llm_memory_mutation(self, action, detail=None):
+        record = {
+            "timestamp": time.time(),
+            "action": str(action or "").strip(),
+            "detail": detail if isinstance(detail, dict) else {},
+        }
+        self.llm_memory_mutations.append(record)
         return record
 
     def add_verifier_decision(self, kind, target, approved, reason=""):

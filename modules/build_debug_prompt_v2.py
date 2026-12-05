@@ -22,8 +22,11 @@ MODULE_METADATA = {
 }
 
 import json
+import os
 
 from read_file import read_file
+from llm_memory import format_llm_memory_list_for_prompt, llm_memory_prompt_meta
+from memory_inspection_mode import DROP_MEMORY_ENDPOINT_DOC
 from build_feedback_context import build_shell_feedback_context
 from scratchpad import get_scratchpad_endpoint_doc, render_scratchpad_block
 from render_file_context import get_drop_cache_endpoint_doc
@@ -152,7 +155,24 @@ def build_debug_prompt_v2(
         attached_module_registry_block = module_registry_block
     else:
         attached_module_registry_block = "<module_registry />"
-    memory = _safe_read("agent_memory/reasoning/llm_memory.json")
+    job_mode = str(os.environ.get("GEN2_JOB_MODE", "execution") or "execution").strip()
+    memory = format_llm_memory_list_for_prompt()
+    mem_meta = llm_memory_prompt_meta()
+    drop_memory_debug_doc = (
+        DROP_MEMORY_ENDPOINT_DOC.strip() if job_mode == "memory_inspection" else ""
+    )
+    if job_mode == "memory_inspection":
+        debug_iter = debug_iteration if debug_iteration is not None else 0
+        memory_block = (
+            "<llm_memory_list"
+            f' iteration="debug-{debug_iter}"'
+            f' active_count="{mem_meta["active_count"]}"'
+            f' slot_count="{mem_meta["slot_count"]}">\n'
+            f"{memory}\n"
+            "</llm_memory_list>"
+        )
+    else:
+        memory_block = f"<memory>\n{memory}\n</memory>"
     failure_class = _classify_failed_call(failed_call, failed_result)
     feedback_context = ""
 
@@ -357,6 +377,7 @@ Payload:
   "check": "short string/pattern to watch for later",
   "confidence": "high|medium|low"
 }}
+{drop_memory_debug_doc}
 
 {get_scratchpad_endpoint_doc("debug")}
 
@@ -476,9 +497,7 @@ Read-only notes preserved by the main planner before this debug repair:
 {feedback_context}
 </feedback_context>
 
-<memory>
-{memory}
-</memory>
+{memory_block}
 
 <failure_class>
 {failure_class}

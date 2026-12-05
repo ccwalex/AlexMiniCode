@@ -27,6 +27,7 @@ ALLOWED_URLS = {
     "/scratchpad",
     "/drop_cache",
     "/write_llm_memory",
+    "/drop_memory",
     "/done",
     "/conflict",
 }
@@ -379,6 +380,25 @@ def validate_call(call, index):
             value = payload.get(key)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"call {index} {url} payload.{key} must be a string if present")
+
+    elif url == "/drop_memory":
+        indices = payload.get("indices")
+        if not isinstance(indices, list) or not indices:
+            raise ValueError(
+                f"call {index} /drop_memory payload.indices must be a non-empty list"
+            )
+        normalized_indices = []
+        for j, raw in enumerate(indices):
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                raise ValueError(
+                    f"call {index} /drop_memory payload.indices[{j}] must be an int"
+                )
+            if raw < 0:
+                raise ValueError(
+                    f"call {index} /drop_memory payload.indices[{j}] must be >= 0"
+                )
+            normalized_indices.append(raw)
+        payload["indices"] = normalized_indices
 
     elif url == "/done":
         summary = payload.get("summary", "")

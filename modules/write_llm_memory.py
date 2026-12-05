@@ -1,8 +1,4 @@
-import json
-import os
-from datetime import datetime
-from cfg import CFG
-
+from llm_memory import LLM_MEMORY_REL, append_llm_memory_item
 
 MODULE_METADATA = {
     "name": "write_llm_memory",
@@ -24,33 +20,18 @@ MODULE_METADATA = {
 
 
 def write_llm_memory(issue, solution, check="", confidence="medium"):
-    path = os.path.join(CFG.PROJECT_ROOT, "agent_memory", "reasoning", "llm_memory.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        data = []
-
-    if not isinstance(data, list):
-        data = []
-
-    item = {
-        "created_at": datetime.utcnow().isoformat() + "Z",
-        "issue": str(issue).strip(),
-        "solution": str(solution).strip(),
-        "check": str(check).strip(),
-        "confidence": str(confidence or "medium").strip(),
+    result = append_llm_memory_item(
+        issue=issue,
+        solution=solution,
+        check=check,
+        confidence=confidence,
+    )
+    # backward-compatible shape (no index required by callers)
+    out = {
+        "success": result.get("success", True),
+        "path": result.get("path", LLM_MEMORY_REL),
+        "item": result.get("item"),
     }
-
-    data.append(item)
-
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-
-    return {
-        "success": True,
-        "path": "agent_memory/reasoning/llm_memory.json",
-        "item": item,
-    }
+    if result.get("index") is not None:
+        out["index"] = result.get("index")
+    return out

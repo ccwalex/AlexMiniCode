@@ -72,6 +72,8 @@ endpoint table injected to prompt
 | request feedback | /request_feedback | {} |
 | scratchpad notes | /scratchpad | {"action": "read\|set\|append\|clear", "content": str} |
 | drop cached files | /drop_cache | {"paths": list[str]} |
+| append llm memory lesson | /write_llm_memory | {"issue": str, "solution": str, "check": str, "confidence": str} |
+| drop llm memory by index | /drop_memory | {"indices": list[int]} (memory_inspection jobs only; indices are stable slots in llm_memory.json) |
 | finish | /done | {"summary": str} |
 
 `/subagent` calls must form a trailing batch in a planner turn (optional

@@ -197,6 +197,8 @@ def run_job(job_dir):
             print(f"[TASK] {task}")
 
             os.environ["GEN2_JOB_DIR"] = str(job_dir)
+            job_mode = str(config.get("job_mode") or "execution").strip() or "execution"
+            os.environ["GEN2_JOB_MODE"] = job_mode
             try:
                 from modules.docker_exec import apply_shell_execution_env
 
@@ -230,6 +232,8 @@ def run_job(job_dir):
                 role_overrides=config.get("role_overrides"),
                 skip_task_rewrite=bool(config.get("skip_task_rewrite")),
                 job_id=job_dir.name,
+                job_mode=job_mode,
+                inspection_notes=str(config.get("inspection_notes") or ""),
             )
 
             safe_result = make_json_safe(result)

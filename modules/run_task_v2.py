@@ -31,6 +31,7 @@ import time
 from cfg import CFG
 from ensure_memory_files import ensure_memory_files
 from build_prompt_v2 import build_prompt_v2
+from memory_inspection_mode import build_memory_inspection_prompts
 from call_llm import call_llm_role
 from parse_api_plan import parse_api_plan
 from structured_llm_retry import call_llm_role_with_parse_retry
@@ -190,7 +191,55 @@ def _calls_consumed_by_execution(calls, execution_result):
     return min(len(results), len(calls or []))
 
 
-def _call_planner_llm(system_prompt, user_prompt, max_tokens, model, effort, llm_source=None, cursor_params=None):
+def _planner_session_id(iteration=None, memory_inspection=False):
+    if memory_inspection:
+        it = iteration if iteration is not None else 0
+        return session_for("planner", "memory-inspection", f"iter-{it}")
+    return session_for("planner")
+
+
+def _format_llm_memory_turn_note(execution_result):
+    """Note successful in-turn memory mutations; next loop rebuilds <llm_memory_list> from disk."""
+    results = execution_result.get("results") if isinstance(execution_result, dict) else None
+    if not isinstance(results, list):
+        return ""
+    lines = []
+    for entry in results:
+        if not isinstance(entry, dict) or not entry.get("success"):
+            continue
+        url = entry.get("url")
+        output = entry.get("output")
+        if url == "/drop_memory" and isinstance(output, dict):
+            dropped = output.get("dropped") or []
+            idxs = [str(d.get("index")) for d in dropped if isinstance(d, dict)]
+            if idxs:
+                lines.append(f"dropped indices: {', '.join(idxs)}")
+        elif url == "/write_llm_memory" and isinstance(output, dict):
+            idx = output.get("index")
+            issue = (output.get("item") or {}).get("issue", "")
+            if idx is not None:
+                lines.append(f"appended index {idx}: {issue}")
+    if not lines:
+        return ""
+    return (
+        "<llm_memory_turn_delta>\n"
+        "Applied this turn (next <llm_memory_list> is reloaded from disk):\n"
+        + "\n".join(f"- {line}" for line in lines)
+        + "\n</llm_memory_turn_delta>"
+    )
+
+
+def _call_planner_llm(
+    system_prompt,
+    user_prompt,
+    max_tokens,
+    model,
+    effort,
+    llm_source=None,
+    cursor_params=None,
+    iteration=None,
+    memory_inspection=False,
+):
     messages = [
         {
             "role": "system",
@@ -202,7 +251,7 @@ def _call_planner_llm(system_prompt, user_prompt, max_tokens, model, effort, llm
         },
     ]
 
-    with opencode_session_scope(session_for("planner")):
+    with opencode_session_scope(_planner_session_id(iteration, memory_inspection)):
         return call_llm_role_with_parse_retry(
             role="main_planner",
             messages=messages,
@@ -236,6 +285,8 @@ def run_task_v2(
     role_overrides=None,
     skip_task_rewrite=False,
     job_id=None,
+    job_mode="execution",
+    inspection_notes="",
 ):
     with role_override_scope(role_overrides):
         with opencode_job_scope(job_id):
@@ -264,6 +315,8 @@ def run_task_v2(
                     max_retries=max_retries,
                     skip_task_rewrite=skip_task_rewrite,
                     job_id=job_id,
+                    job_mode=job_mode,
+                    inspection_notes=inspection_notes,
                 )
 
 
@@ -280,7 +333,11 @@ def _run_task_v2(
     max_retries=None,
     skip_task_rewrite=False,
     job_id=None,
+    job_mode="execution",
+    inspection_notes="",
 ):
+    job_mode = str(job_mode or "execution").strip() or "execution"
+    memory_inspection = job_mode == "memory_inspection"
     planner_cfg = get_role_config("main_planner")
 
     if max_tokens is None:
@@ -355,10 +412,13 @@ def _run_task_v2(
     module_registry_block = extract_module_registry_block(task)
     task_for_rewrite = task_without_attached_context(task) or task
 
-    if skip_task_rewrite:
+    if skip_task_rewrite or memory_inspection:
         task = task_for_rewrite
         print("\n[Rewritten Task]")
-        print("(reused from previous job run; task rewrite skipped)")
+        if memory_inspection:
+            print("(memory_inspection job; task rewrite skipped)")
+        else:
+            print("(reused from previous job run; task rewrite skipped)")
         print(task[:4000] if task else "(empty)")
     else:
         try:
@@ -461,15 +521,26 @@ def _run_task_v2(
                 code_tables=attached_code_tables,
                 path_order=attached_paths,
             )
-            system_prompt, user_prompt = build_prompt_v2(
-                task,
-                shell_context,
-                main_scratchpad.read(),
-                iteration=iteration,
-                file_context=merged_file_context,
-                module_registry=module_registry_block,
-                execution_notes=execution_notes,
-            )
+            if memory_inspection:
+                system_prompt, user_prompt = build_memory_inspection_prompts(
+                    task,
+                    shell_context,
+                    main_scratchpad.read(),
+                    iteration=iteration,
+                    file_context=merged_file_context,
+                    execution_notes=execution_notes,
+                    user_notes=inspection_notes,
+                )
+            else:
+                system_prompt, user_prompt = build_prompt_v2(
+                    task,
+                    shell_context,
+                    main_scratchpad.read(),
+                    iteration=iteration,
+                    file_context=merged_file_context,
+                    module_registry=module_registry_block,
+                    execution_notes=execution_notes,
+                )
         except Exception as e:
             reason = f"build_prompt_v2 failed: {str(e)}"
             print(reason)
@@ -488,6 +559,8 @@ def _run_task_v2(
                 effort=effort,
                 llm_source=llm_source,
                 cursor_params=cursor_params,
+                iteration=iteration,
+                memory_inspection=memory_inspection,
             )
             print(
                 f"[Gen2 Planner] iteration={iteration} LLM returned in "
@@ -547,6 +620,11 @@ def _run_task_v2(
             batch_kind="main",
         )
         read_cache = execution_result.get("read_cache", read_cache)
+
+        if memory_inspection:
+            delta_note = _format_llm_memory_turn_note(execution_result)
+            if delta_note:
+                execution_notes = _append_bounded(execution_notes, delta_note)
 
         status = execution_result.get("status")
         outputs += f"\n[execute_api_plan status={status}]\n"

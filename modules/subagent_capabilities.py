@@ -36,7 +36,7 @@ REVIEW_ENDPOINTS = {
 
 IMPLEMENT_ENDPOINTS = REVIEW_ENDPOINTS | {"/write", "/edit"}
 
-BLOCKED_FOR_ALL = {"/subagent", "/write_llm_memory", "/conflict"}
+BLOCKED_FOR_ALL = {"/subagent", "/write_llm_memory", "/drop_memory", "/conflict"}
 
 SUBAGENT_ROLES = ("review", "implement")
 

@@ -1033,8 +1033,11 @@ def restart_current_job():
         }
 def normalize_submission(data):
     if not isinstance(data,dict): data={}
+    job_mode=str(data.get('job_mode') or 'execution').strip() or 'execution'
     prompt=data.get('prompt') or data.get('task') or ''
-    if not str(prompt).strip(): raise ValueError('prompt required')
+    inspection_notes=str(data.get('inspection_notes') or data.get('user_notes') or '').strip()
+    if job_mode != 'memory_inspection' and not str(prompt).strip():
+        raise ValueError('prompt required')
     files=data.get('selected_files') if isinstance(data.get('selected_files'),list) else []
     groups=data.get('selected_registry_groups') if isinstance(data.get('selected_registry_groups'),list) else []
     ensure_module_path()
@@ -1090,13 +1093,24 @@ def normalize_submission(data):
     ensure_module_path()
     from modules.docker_exec import normalize_shell_execution
     out['shell_execution'] = normalize_shell_execution(raw_shell if raw_shell else {'mode': 'host'})
+    out['job_mode'] = job_mode
+    if job_mode == 'memory_inspection':
+        from modules.memory_inspection_mode import default_inspection_task
+        combined_notes = inspection_notes or str(prompt).strip()
+        out['inspection_notes'] = combined_notes
+        out['skip_task_rewrite'] = True
+        out['task'] = default_inspection_task(combined_notes)
+        out['original_prompt'] = combined_notes or '[memory inspection]'
     return out
 # jobs
 def create_job(config):
     with _jobs_lock:
         ensure_storage(); jid='job_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8]; d=job_dir(jid); d.mkdir(parents=True,exist_ok=False); t=now()
         shell_exec=config.get('shell_execution') if isinstance(config.get('shell_execution'),dict) else {}
-        st={'job_id':jid,'status':'queued','success':None,'created_at':t,'updated_at':t,'started_at':None,'ended_at':None,'pid':None,'reason':'queued','llm_source':config.get('llm_source'),'model':config.get('model'),'effort':config.get('effort'),'max_tokens':config.get('max_tokens'),'task_preview':config.get('original_prompt',config.get('task',''))[:300],'shell_mode':shell_exec.get('mode') or 'host','docker_container':shell_exec.get('container') or None}
+        task_preview=str(config.get('original_prompt',config.get('task','')) or '')
+        if str(config.get('job_mode') or '') == 'memory_inspection':
+            task_preview = '[memory inspection] ' + task_preview
+        st={'job_id':jid,'status':'queued','success':None,'created_at':t,'updated_at':t,'started_at':None,'ended_at':None,'pid':None,'reason':'queued','llm_source':config.get('llm_source'),'model':config.get('model'),'effort':config.get('effort'),'max_tokens':config.get('max_tokens'),'task_preview':task_preview[:300],'shell_mode':shell_exec.get('mode') or 'host','docker_container':shell_exec.get('container') or None,'job_mode':config.get('job_mode')}
         write_json(d/'config.json',config); write_json(d/'status.json',st); write_text(d/'stdout.log',''); write_text(d/'stderr.log',''); write_text(d/'task.txt',config.get('task',''))
         q=load_queue(); q.append(jid); save_queue(q); return jid
 def refresh_current():
@@ -1510,6 +1524,15 @@ def github_push_api(data):
     )
     result['status'] = github_bootstrap(str(project_root())).get('status')
     return result
+def llm_memory_api():
+    ensure_module_path()
+    from modules.llm_memory import format_llm_memory_list, list_entries_public
+    return {
+        'success': True,
+        'entries': list_entries_public(),
+        'formatted': format_llm_memory_list(),
+    }
+
 # discussion mode
 def discussion_gui_defaults():
     ensure_module_path()
@@ -1661,6 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/tracked_folders': return jresp(self,tracked_folders())
             if path=='/api/registry_contexts': return jresp(self,registry_contexts())
             if path=='/api/subagent/status': return jresp(self,subagent_status())
+            if path=='/api/llm_memory': return jresp(self,llm_memory_api())
             if path=='/api/discussion/context': return jresp(self,discussion_bootstrap())
             if path=='/api/model_config': return jresp(self,model_config_bootstrap())
             if path=='/api/docker/config': return jresp(self,docker_config_bootstrap())
