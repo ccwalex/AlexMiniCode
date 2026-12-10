@@ -16,7 +16,11 @@ from scratchpad import execute_scratchpad
 from render_file_context import drop_read_cache
 from job_progress import emit_substep
 from conflict import execute_conflict
-from subagent_capabilities import is_allowed, normalize_subagent_role
+from subagent_capabilities import (
+    is_allowed,
+    memory_inspection_planner_allowed,
+    normalize_subagent_role,
+)
 from subagent_runner import (
     default_subagent_timeout_seconds,
     log_subagent_result,
@@ -262,6 +266,9 @@ def execute_api_call(
         return result
 
     try:
+        job_mode = str(
+            os.environ.get("GEN2_JOB_MODE", "execution") or "execution"
+        ).strip()
         subagent_depth = max(0, int(os.environ.get("AGENT_SUBAGENT_DEPTH", "0") or 0))
         if subagent_depth >= 1:
             subagent_role = normalize_subagent_role(
@@ -270,6 +277,13 @@ def execute_api_call(
             if not is_allowed(subagent_role, url):
                 result["error"] = (
                     f"{url} is not available to {subagent_role} subagents"
+                )
+                return result
+
+        if job_mode == "memory_inspection" and subagent_depth == 0:
+            if not memory_inspection_planner_allowed(url):
+                result["error"] = (
+                    f"{url} is not available in memory_inspection jobs"
                 )
                 return result
 
@@ -693,6 +707,11 @@ def execute_api_call(
         if url == "/subagent":
             pre_cache = dict(read_cache) if isinstance(read_cache, dict) else {}
             role = normalize_subagent_role(payload.get("role", "review"))
+            if job_mode == "memory_inspection" and role != "review":
+                result["error"] = (
+                    "implement subagents are not available in memory_inspection jobs"
+                )
+                return result
             print(
                 f"[Subagent] start role={role} "
                 f"task={str(payload.get('task') or '')[:200]!r}",

@@ -26,7 +26,10 @@ import os
 
 from read_file import read_file
 from llm_memory import format_llm_memory_list_for_prompt, llm_memory_prompt_meta
-from memory_inspection_mode import DROP_MEMORY_ENDPOINT_DOC
+from memory_inspection_mode import (
+    build_inspection_endpoints_block,
+    build_memory_inspection_debug_system_prompt,
+)
 from build_feedback_context import build_shell_feedback_context
 from scratchpad import get_scratchpad_endpoint_doc, render_scratchpad_block
 from render_file_context import get_drop_cache_endpoint_doc
@@ -158,9 +161,6 @@ def build_debug_prompt_v2(
     job_mode = str(os.environ.get("GEN2_JOB_MODE", "execution") or "execution").strip()
     memory = format_llm_memory_list_for_prompt()
     mem_meta = llm_memory_prompt_meta()
-    drop_memory_debug_doc = (
-        DROP_MEMORY_ENDPOINT_DOC.strip() if job_mode == "memory_inspection" else ""
-    )
     if job_mode == "memory_inspection":
         debug_iter = debug_iteration if debug_iteration is not None else 0
         memory_block = (
@@ -194,7 +194,12 @@ def build_debug_prompt_v2(
                 "</feedback_context_error>"
             )
 
-    system_prompt = f'''
+    if job_mode == "memory_inspection":
+        system_prompt = build_memory_inspection_debug_system_prompt(
+            build_inspection_endpoints_block("debug")
+        )
+    else:
+        system_prompt = f'''
 {SYSTEM_PROMPT_OVERRIDE_BLOCK}
 
 <system>
@@ -377,7 +382,6 @@ Payload:
   "check": "short string/pattern to watch for later",
   "confidence": "high|medium|low"
 }}
-{drop_memory_debug_doc}
 
 {get_scratchpad_endpoint_doc("debug")}
 

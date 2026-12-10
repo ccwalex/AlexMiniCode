@@ -48,9 +48,29 @@ class LlmMemoryHelperTests(unittest.TestCase):
             fmt = format_llm_memory_list(stored)
             self.assertIn("[1] issue: b", fmt)
             self.assertNotIn("[0] issue: a", fmt)
+            self.assertNotIn("confidence:", fmt)
+            self.assertNotIn("created_at:", fmt)
 
             bad = drop_llm_memory([0])
             self.assertFalse(bad["success"])
+
+    def test_strip_legacy_lines_embedded_in_fields(self):
+        data = [
+            {
+                "issue": "topic",
+                "solution": "do thing\n    confidence: high\n    created_at: 2020-01-01",
+                "check": "ok\n    created_at: junk",
+            }
+        ]
+        self.mem_path.write_text(json.dumps(data), encoding="utf-8")
+        with self._patch_cfg():
+            from llm_memory import format_llm_memory_list, strip_legacy_memory_prompt_lines
+
+            self.assertEqual(strip_legacy_memory_prompt_lines("a\n confidence: x\n"), "a")
+            fmt = format_llm_memory_list()
+            self.assertIn("do thing", fmt)
+            self.assertNotIn("confidence:", fmt)
+            self.assertNotIn("created_at:", fmt)
 
     def test_drop_out_of_range(self):
         self.mem_path.write_text("[]", encoding="utf-8")
@@ -71,6 +91,35 @@ class ParseDropMemoryTests(unittest.TestCase):
 
         bad = parse_api_plan([{"url": "/drop_memory", "payload": {"indices": []}}])
         self.assertFalse(bad["success"])
+
+
+class ExecuteInspectionEndpointGatingTests(unittest.TestCase):
+    def test_write_rejected_in_inspection(self):
+        from execute_api_call import execute_api_call
+
+        with mock.patch.dict(
+            os.environ, {"GEN2_JOB_MODE": "memory_inspection", "AGENT_SUBAGENT_DEPTH": "0"}
+        ):
+            res = execute_api_call(
+                {"url": "/write", "payload": {"path": "x.py", "content": "y"}}
+            )
+        self.assertFalse(res["success"])
+        self.assertIn("memory_inspection", res["error"] or "")
+
+    def test_implement_subagent_rejected_in_inspection(self):
+        from execute_api_call import execute_api_call
+
+        with mock.patch.dict(
+            os.environ, {"GEN2_JOB_MODE": "memory_inspection", "AGENT_SUBAGENT_DEPTH": "0"}
+        ):
+            res = execute_api_call(
+                {
+                    "url": "/subagent",
+                    "payload": {"task": "t", "role": "implement", "files": []},
+                }
+            )
+        self.assertFalse(res["success"])
+        self.assertIn("implement", res["error"] or "")
 
 
 class ExecuteDropMemoryGatingTests(unittest.TestCase):
@@ -151,6 +200,19 @@ class PromptFormatTests(unittest.TestCase):
             _, user = build_prompt_v2("task")
             self.assertIn("[1] issue: stay", user)
             self.assertNotIn("gone", user)
+
+    def test_inspection_prompt_omits_write_edit_and_is_compact(self):
+        import cfg
+
+        from memory_inspection_mode import build_memory_inspection_prompts
+
+        system, _user = build_memory_inspection_prompts("inspect")
+        self.assertIn("/drop_memory", system)
+        self.assertIn("/write_llm_memory", system)
+        self.assertNotIn("Use for new files", system)
+        self.assertNotIn("structured modify-in-place", system)
+        self.assertIn("review-only", system)
+        self.assertLess(len(system), 2800)
 
     def test_inspection_prompt_lists_memory(self):
         self.tmp = tempfile.TemporaryDirectory()

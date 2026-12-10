@@ -1082,7 +1082,14 @@ def normalize_submission(data):
             merged['cursor_params']=params
         merged_overrides[role]=_normalize_role_entry(merged, role)
     if merged_overrides:
-        out['role_overrides']=normalize_role_overrides(merged_overrides)
+        if job_mode == 'memory_inspection':
+            merged_overrides = {
+                k: v
+                for k, v in merged_overrides.items()
+                if k in ('subagent_review', 'review')
+            }
+        if merged_overrides:
+            out['role_overrides'] = normalize_role_overrides(merged_overrides)
     raw_shell = data.get('shell_execution') if isinstance(data.get('shell_execution'), dict) else {}
     if not raw_shell:
         mode_hint = str(data.get('shell_mode') or data.get('shell_target') or '').strip().lower()

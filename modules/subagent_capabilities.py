@@ -38,6 +38,21 @@ IMPLEMENT_ENDPOINTS = REVIEW_ENDPOINTS | {"/write", "/edit"}
 
 BLOCKED_FOR_ALL = {"/subagent", "/write_llm_memory", "/drop_memory", "/conflict"}
 
+# Top-level planner in memory_inspection jobs (no file mutation endpoints).
+MEMORY_INSPECTION_PLANNER_ENDPOINTS = frozenset(
+    {
+        "/read",
+        "/shell",
+        "/subagent",
+        "/request_feedback",
+        "/done",
+        "/write_llm_memory",
+        "/drop_memory",
+        "/scratchpad",
+        "/drop_cache",
+    }
+)
+
 SUBAGENT_ROLES = ("review", "implement")
 
 ROLE_ALIASES = {
@@ -65,6 +80,10 @@ def is_allowed(role: str, url: str) -> bool:
     if endpoint in BLOCKED_FOR_ALL:
         return False
     return endpoint in allowed_endpoints(role)
+
+
+def memory_inspection_planner_allowed(url: str) -> bool:
+    return str(url or "").strip() in MEMORY_INSPECTION_PLANNER_ENDPOINTS
 
 
 if __name__ == "__main__":

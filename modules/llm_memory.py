@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
+
+# Lines emitted by older format_llm_memory_list versions (may be embedded in stored fields).
+_LEGACY_PROMPT_METADATA_LINE = re.compile(
+    r"^\s*(?:confidence|created_at)\s*:.*\s*$",
+    re.IGNORECASE,
+)
 
 from cfg import CFG
 
@@ -56,6 +63,21 @@ def llm_memory_prompt_meta(data: list | None = None) -> dict:
     }
 
 
+def strip_legacy_memory_prompt_lines(text: str) -> str:
+    """Backward compat: drop confidence/created_at lines from text if present."""
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    kept: list[str] = []
+    for line in raw.splitlines():
+        if _LEGACY_PROMPT_METADATA_LINE.match(line):
+            continue
+        kept.append(line.rstrip())
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join(kept)
+
+
 def format_llm_memory_list_for_prompt() -> str:
     """Always reload from disk — use for every planner loop iteration."""
     return format_llm_memory_list(load_llm_memory())
@@ -69,13 +91,13 @@ def format_llm_memory_list(data: list | None = None) -> str:
     for i, entry in enumerate(data):
         if not isinstance(entry, dict) or is_dropped(entry):
             continue
-        lines.append(f"[{i}] issue: {entry.get('issue', '')}")
-        lines.append(f"    solution: {entry.get('solution', '')}")
-        check = str(entry.get("check") or "").strip()
+        issue = strip_legacy_memory_prompt_lines(entry.get("issue", ""))
+        solution = strip_legacy_memory_prompt_lines(entry.get("solution", ""))
+        check = strip_legacy_memory_prompt_lines(str(entry.get("check") or ""))
+        lines.append(f"[{i}] issue: {issue}")
+        lines.append(f"    solution: {solution}")
         if check:
             lines.append(f"    check: {check}")
-        lines.append(f"    confidence: {entry.get('confidence', 'medium')}")
-        lines.append(f"    created_at: {entry.get('created_at', '')}")
         lines.append("")
     if not lines:
         return "(no active llm_memory entries)"
@@ -92,9 +114,9 @@ def list_entries_public(data: list | None = None) -> list[dict]:
             continue
         row = {"index": i, "dropped": bool(entry.get("dropped"))}
         if not row["dropped"]:
-            row["issue"] = entry.get("issue", "")
-            row["solution"] = entry.get("solution", "")
-            row["check"] = entry.get("check", "")
+            row["issue"] = strip_legacy_memory_prompt_lines(entry.get("issue", ""))
+            row["solution"] = strip_legacy_memory_prompt_lines(entry.get("solution", ""))
+            row["check"] = strip_legacy_memory_prompt_lines(entry.get("check", ""))
             row["confidence"] = entry.get("confidence", "medium")
             row["created_at"] = entry.get("created_at", "")
         out.append(row)
@@ -209,4 +231,15 @@ MODULE_METADATA = {
 if __name__ == "__main__":
     fmt = format_llm_memory_list([{"issue": "a", "solution": "b", "confidence": "high", "created_at": "t"}])
     assert "[0] issue: a" in fmt
+    assert "confidence:" not in fmt
+    legacy = format_llm_memory_list(
+        [
+            {
+                "issue": "x",
+                "solution": "fix\n    confidence: high\n    created_at: old",
+            }
+        ]
+    )
+    assert "confidence:" not in legacy
+    assert "fix" in legacy
     print("LLM_MEMORY SELF TEST PASSED")

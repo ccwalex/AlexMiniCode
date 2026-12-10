@@ -233,7 +233,7 @@ Do not allow shell redirection for file writes.</textarea>
 </div>
 <div class="panel">
 <h2>Memory inspection job</h2>
-<div class="small">Queued like Execution jobs. Planner may use /read, /shell, /subagent, and /drop_memory.</div>
+<div class="small">Read/shell and review subagents only — no /write, /edit, or implement subagents. Uses /drop_memory on listed indices.</div>
 <label>Optional notes</label>
 <textarea id="inspNotes" rows="4" placeholder="Focus areas, known stale lessons, or constraints..."></textarea>
 <div class="row4">
@@ -242,7 +242,7 @@ Do not allow shell redirection for file writes.</textarea>
 <div><label>Effort</label><select id="inspEffort"><option value="l" selected>low</option><option value="m">medium</option><option value="h">high</option></select></div>
 <div><label>Max tokens</label><input id="inspMaxTokens" type="number" value="16384"></div>
 </div>
-<div class="small" style="margin-top:10px">Subagents (per job)</div>
+<div class="small" style="margin-top:10px">Review subagent (per job)</div>
 <div id="inspSubagentConfig"></div>
 <div class="small" style="margin-top:10px">Shell target (per job)</div>
 <div class="row4">
@@ -253,10 +253,9 @@ Do not allow shell redirection for file writes.</textarea>
 </div>
 <div id="inspDockerHint" class="small muted"></div>
 <label>Shell instructions</label>
-<textarea id="inspShellPrompt" rows="4">Allow creating and editing project files.
-Allow running Python scripts.
-Do not allow deleting files unless explicitly requested.
-Do not allow shell redirection for file writes.</textarea>
+<textarea id="inspShellPrompt" rows="4">Inspection only: allow read-only shell (ls, cat, grep, find, head, tail, wc).
+Allow running tests or scripts only when verifying a memory lesson.
+Do not allow file creation, deletion, or shell redirection for writes.</textarea>
 <button id="inspSubmitBtn" onclick="submitInspectionJob()">Start inspection</button>
 <div id="inspStatus" class="small muted"></div>
 <h3>Jobs &amp; logs</h3>
@@ -477,6 +476,11 @@ function jobSubagentRoles(){
   ];
 }
 
+function inspectionSubagentRoles(){
+  const roles=jobSubagentRoles().filter(r=>String(r.id||'').includes('review'));
+  return roles.length?roles:[{id:'subagent_review',label:'Subagent — review'}];
+}
+
 function jobRoleDomId(roleId){
   return String(roleId||'').replace(/[^a-zA-Z0-9_]/g,'_');
 }
@@ -559,7 +563,7 @@ function collectInspRoleOverrides(){
 async function renderInspSubagentConfig(){
   const box=document.getElementById('inspSubagentConfig');
   if(!box) return;
-  const roles=jobSubagentRoles();
+  const roles=inspectionSubagentRoles();
   const cfg=modelConfigState?.config?.roles||{};
   box.innerHTML=roles.map(r=>{
     const id='insp_'+jobRoleDomId(r.id);

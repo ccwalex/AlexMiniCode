@@ -4,49 +4,52 @@ from __future__ import annotations
 
 import os
 
-from build_prompt_v2 import _build_endpoints_block
 from llm_memory import format_llm_memory_list, llm_memory_prompt_meta, load_llm_memory
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
 from scratchpad import render_scratchpad_block
-from subagent_capabilities import allowed_endpoints, normalize_subagent_role
+from subagent_capabilities import allowed_endpoints
 
 MEMORY_INSPECTION_DEFAULT_TASK = (
-    "Self-inspect standing llm_memory: find redundant, outdated, or incorrect "
-    "lessons; verify against the codebase with /read, /shell, and review /subagent "
-    "as needed; drop bad entries with /drop_memory using the listed indices; "
-    "optionally add a consolidated lesson via /write_llm_memory; finish with /done."
+    "Self-inspect standing llm_memory: drop redundant, outdated, or incorrect "
+    "lessons using /drop_memory (stable indices from <llm_memory_list>); verify "
+    "with /read, /shell, and review /subagent when needed; optionally consolidate "
+    "via /write_llm_memory; finish with /done."
 )
 
 DROP_MEMORY_ENDPOINT_DOC = """
-/drop_memory
-
-Remove llm_memory entries by stable index from <llm_memory_list>.
-Indices do not change when other entries are dropped; dropped slots are tombstoned.
-
-Payload:
-{
-  "indices": [0, 3]
-}
-
-Rules:
-- Use only indices shown in the current <llm_memory_list>.
-- Do not use /write or /edit on agent_memory/reasoning/llm_memory.json.
-- Verify an entry is wrong or redundant before dropping.
+/drop_memory — {"indices": [int, ...]}
+Stable slots from <llm_memory_list>; tombstoned entries stay hidden on reload.
 """
+
+INSPECTION_SUBAGENT_DOC = (
+    '/subagent — {"task": str, "role": "review", "files": [paths], "timeout_seconds": int} '
+    "(review-only; implement disabled)"
+)
 
 MEMORY_INSPECTION_SYSTEM_RULES = """
 <memory_inspection_rules>
-- You are pruning standing LLM memory, not implementing product features.
-- The numbered <llm_memory_list> is authoritative for droppable indices.
-- Confirm redundancy, obsolescence, or incorrect advice with tools before /drop_memory.
-- Do not drop entries based on guesswork alone.
-- Do not rewrite llm_memory.json via /write or /edit; use /drop_memory and /write_llm_memory only.
-- After drops, the same index numbers remain stable; each planner turn reloads
-  <llm_memory_list> from disk (drops disappear, new /write_llm_memory entries appear).
-- Use review /subagent to survey the codebase when lessons reference multiple files.
-- /done finishes inspection; summarize what was dropped and why.
+- Prune LLM memory only; do not edit product code or llm_memory.json by hand.
+- Use indices from the current <llm_memory_list>; confirm before /drop_memory.
+- Lists reload from disk each turn (drops hidden, new /write_llm_memory entries appear).
 </memory_inspection_rules>
 """
+
+
+def build_inspection_endpoints_block(loop: str = "main") -> str:
+    """Compact endpoint list for memory_inspection (no /write or /edit)."""
+    _ = loop  # same block for main and debug
+    parts = [
+        "1. /read — {\"path\": \"relative/path\"}",
+        "2. /shell — {\"cmd\": \"...\"} inspect/validate only; no shell file writes",
+        f"3. {INSPECTION_SUBAGENT_DOC}",
+        "4. /request_feedback — {} final call when reads/shell output is needed",
+        "5. /done — {\"summary\": str}",
+        "6. /write_llm_memory — {\"issue\", \"solution\", \"check\" optional}",
+        "7. " + DROP_MEMORY_ENDPOINT_DOC.strip().replace("\n", " "),
+        '8. /scratchpad — {"action": "read|set|append|clear", "content": "..."}',
+        '9. /drop_cache — {"paths": ["rel/path"]} shrink <file_context> only',
+    ]
+    return "\n\n".join(parts)
 
 
 def default_inspection_task(user_notes: str = "") -> str:
@@ -64,44 +67,14 @@ def _subagent_blocks():
     except Exception:
         subagent_depth = 0
     if subagent_depth >= 1:
-        try:
-            _child_role = normalize_subagent_role(
-                os.environ.get("AGENT_SUBAGENT_ROLE", "review")
-            )
-        except ValueError:
-            _child_role = "review"
-        if _child_role == "implement":
-            subagent_output_rules = (
-                "<subagent_output_rules>\n"
-                "You are an implement subagent. Execute only the parent checklist.\n"
-                "</subagent_output_rules>"
-            )
-        else:
-            subagent_output_rules = (
-                "<subagent_output_rules>\n"
-                "You are a review subagent. Survey/read/shell; return findings; end with /done.\n"
-                "</subagent_output_rules>"
-            )
-        return subagent_doc, subagent_output_rules, allowed_endpoints(_child_role)
+        subagent_output_rules = (
+            "<subagent_output_rules>\n"
+            "Review subagent: read/shell survey only; /done with findings.\n"
+            "</subagent_output_rules>"
+        )
+        return subagent_doc, subagent_output_rules, allowed_endpoints("review")
 
-    subagent_doc = """
-/subagent
-
-Delegate isolated survey or mechanical work. Review and implement roles allowed.
-
-Payload:
-{
-  "task": "self-contained brief",
-  "role": "review|implement",
-  "files": ["paths/needed.py"],
-  "timeout_seconds": 1200
-}
-
-Rules:
-- Trailing batch before optional /request_feedback.
-- Review for codebase verification; implement only for mechanical checks.
-"""
-    return subagent_doc, subagent_output_rules, None
+    return "", subagent_output_rules, None
 
 
 def build_memory_inspection_prompts(
@@ -113,42 +86,21 @@ def build_memory_inspection_prompts(
     execution_notes: str = "",
     user_notes: str = "",
 ) -> tuple[str, str]:
-    subagent_doc, subagent_output_rules, subagent_allowed = _subagent_blocks()
-    endpoints_block = _build_endpoints_block(subagent_allowed, subagent_doc, "main")
-    endpoints_block = f"{endpoints_block}\n\n{DROP_MEMORY_ENDPOINT_DOC.strip()}"
+    _subagent_doc, subagent_output_rules, _subagent_allowed = _subagent_blocks()
+    endpoints_block = build_inspection_endpoints_block("main")
 
     system_prompt = f"""
 {SYSTEM_PROMPT_OVERRIDE_BLOCK}
 
 <system>
-You are a coding agent running a standing llm_memory self-inspection job.
-
-Your job is to produce a complete executable action plan as a list of API calls
-to audit and prune llm_memory.
-Remove those that are outdated, incorrect, or redundant.
-If multiple similar lessons are present, summarize the pattern, write a new entry and drop all the duplicates.
-
-Rules:
-- Return raw valid JSON only.
-- Do not output markdown or explanations.
-- Do not wrap JSON in code fences.
-- Prefer /read, /shell, and review /subagent to validate whether lessons still apply.
-- Use /drop_memory only for indices listed in <llm_memory_list>.
+Memory inspection planner: audit <llm_memory_list>, drop bad entries with /drop_memory,
+optionally add consolidated lessons with /write_llm_memory. Read/shell/review-subagent only.
+Return raw JSON list of API calls only (no markdown or fences).
 </system>
-
-<output_format>
-Return ONLY a JSON list of calls. Same shape as execution jobs.
-</output_format>
 
 <endpoints>
 {endpoints_block}
 </endpoints>
-
-<codebase_rules>
-- All paths are project-root-relative.
-- Do not modify agent/ unless explicitly required to fix memory about agent itself.
-- Use /shell for inspection and validation commands from project root.
-</codebase_rules>
 
 {MEMORY_INSPECTION_SYSTEM_RULES}
 
@@ -203,6 +155,32 @@ Return ONLY a JSON list of calls. Same shape as execution jobs.
 
     user_prompt = "\n\n".join(user_parts)
     return system_prompt, user_prompt
+
+
+def build_memory_inspection_debug_system_prompt(endpoints_block: str) -> str:
+    return f"""
+{SYSTEM_PROMPT_OVERRIDE_BLOCK}
+
+<system>
+Memory inspection debug planner: repair the failed runtime step only.
+Allowed: read, shell, review /subagent, scratchpad, drop_cache, write_llm_memory, drop_memory, request_feedback, done.
+No /write or /edit. Return raw JSON list only.
+</system>
+
+<output_contract>
+Return ONLY a JSON list of API calls (no markdown or fences).
+</output_contract>
+
+<available_endpoints>
+{endpoints_block}
+</available_endpoints>
+
+<debug_strategy>
+1. Gather context with /read or /shell if needed, then /request_feedback.
+2. Retry or adjust the failed allowed call; keep changes minimal.
+3. /done when the failed step is fixed.
+</debug_strategy>
+""".strip()
 
 
 MODULE_METADATA = {
