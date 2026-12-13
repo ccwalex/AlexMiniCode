@@ -1,4 +1,5 @@
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
+from docker_exec import docker_llm_shell_rules
 
 MODULE_METADATA = {
   "name": "build_shell_verifier_prompt",
@@ -36,6 +37,7 @@ Permission Rules:
 - No access to system configuration files outside project scope
 - Reject any command attempting to modify files outside allowed paths
 - Verify write operations match declared intent from original prompt
+{docker_llm_shell_rules()}
 
 When rejecting:
 - Provide clear, specific reasons for denial

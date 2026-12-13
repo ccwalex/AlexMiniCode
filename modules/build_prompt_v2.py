@@ -7,6 +7,7 @@ from conflict import get_conflict_endpoint_doc
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
 from subagent_capabilities import allowed_endpoints, normalize_subagent_role
 from llm_memory import format_llm_memory_list_for_prompt
+from docker_exec import docker_llm_shell_rules, docker_llm_shell_rules_block
 
 MODULE_METADATA = {
     "name": "build_prompt_v2",
@@ -117,6 +118,8 @@ Important:
         index += 1
 
     if _include_endpoint(allowed, "/shell"):
+        docker_fs = docker_llm_shell_rules()
+        docker_fs_lines = f"\n{docker_fs}" if docker_fs else ""
         parts.append(
             f"""{index}. /shell
 
@@ -133,7 +136,7 @@ Rules:
 - File creation/modification must use /write or /edit.
 - Shell inspection commands such as ls, cat, head, tail, grep, find, wc may be used to inspect.
 - If shell inspection output is needed before deciding next steps, /request_feedback should usually be the final call.
-- If this turn already includes a trailing /subagent batch, those calls may follow inspection /shell in the same turn."""
+- If this turn already includes a trailing /subagent batch, those calls may follow inspection /shell in the same turn.{docker_fs_lines}"""
         )
         index += 1
 
@@ -406,6 +409,7 @@ Correct output example:
 - Use /shell only for execution, validation, or inspection.
 - Commands should generally run from the project root.
 </codebase_rules>
+{docker_llm_shell_rules_block()}
 
 <context_handling_rules>
 The user prompt may contain structured XML-like blocks.

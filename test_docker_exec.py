@@ -492,5 +492,47 @@ class RunShellDockerEnvTests(unittest.TestCase):
         self.assertIn("/host/proj/agent/foo.py", output)
 
 
+class DockerLlmPromptRulesTests(unittest.TestCase):
+    def tearDown(self):
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+            de.ENV_DOCKER_FALLBACK_HOST,
+        ):
+            os.environ.pop(key, None)
+
+    def test_host_mode_has_no_docker_rules(self):
+        os.environ[de.ENV_SHELL_MODE] = "host"
+        self.assertEqual(de.docker_llm_shell_rules(), "")
+        self.assertEqual(de.docker_llm_shell_rules_block(), "")
+
+    def test_docker_mode_warns_not_to_explore_outside_project(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "dev"
+        os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/proj"
+        os.environ[de.ENV_DOCKER_PATH] = "/workspace"
+        os.environ[de.ENV_DOCKER_WORKDIR] = "/workspace"
+        text = de.docker_llm_shell_rules()
+        self.assertIn("Do not explore outside the project directory", text)
+        self.assertIn("/host/proj", text)
+        self.assertIn("/workspace", text)
+        block = de.docker_llm_shell_rules_block()
+        self.assertIn("<docker_shell_rules>", block)
+        from build_prompt_v2 import build_prompt_v2
+
+        system, _ = build_prompt_v2("demo task")
+        self.assertIn("<docker_shell_rules>", system)
+        self.assertIn("Do not explore outside the project directory", system)
+
+    def test_fallback_host_without_map_skips_rules(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "dev"
+        os.environ[de.ENV_DOCKER_FALLBACK_HOST] = "1"
+        self.assertEqual(de.docker_llm_shell_rules(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

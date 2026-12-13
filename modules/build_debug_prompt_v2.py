@@ -35,6 +35,7 @@ from scratchpad import get_scratchpad_endpoint_doc, render_scratchpad_block
 from render_file_context import get_drop_cache_endpoint_doc
 from conflict import get_conflict_endpoint_doc
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
+from docker_exec import docker_llm_shell_rules, docker_llm_shell_rules_block
 
 def _classify_failed_call(failed_call, failed_result):
     url = ""
@@ -342,6 +343,7 @@ Rules:
 - File creation/modification must use /write or /edit.
 - Shell inspection commands such as ls, cat, head, tail, grep, find, wc may be used to inspect.
 - If shell inspection output is needed before deciding next steps, /request_feedback should usually be the final call in the same debug turn.
+{docker_llm_shell_rules()}
 
 5. /request_feedback
 
@@ -396,6 +398,7 @@ Payload:
 - Use /shell only for execution or inspection.
 
 </codebase_rules>
+{docker_llm_shell_rules_block()}
 
 <module_registry_rules>
 Where module registry metadata appears in this debug prompt:

@@ -808,6 +808,43 @@ def get_shell_execution_from_env() -> dict:
     return out
 
 
+def docker_llm_shell_rules(spec: dict | None = None) -> str:
+    """Planner/debug prompt text: container FS is only the mapped project dir."""
+    spec = spec if isinstance(spec, dict) else get_shell_execution_from_env()
+    if spec.get("mode") != "docker":
+        return ""
+    if not job_path_map_complete(spec) and shell_execution_fallback_host(spec):
+        return ""
+    host_path = normalize_map_path(spec.get("host_path") or "")
+    docker_path = normalize_map_path(spec.get("docker_path") or "")
+    workdir = str(spec.get("workdir") or docker_path or "").strip()
+    lines = [
+        "- /shell runs inside a Docker container, not on the host OS.",
+        "- Only the mapped project directory exists as a valid workspace in the container.",
+        "- Do not explore outside the project directory: parent folders, /Users, /home, "
+        "/Volumes, sibling repos, and other host-only paths are a different filesystem "
+        "or missing and are invalid.",
+        "- Prefer project-relative paths in /shell. /read, /write, and /edit still use "
+        "project-root-relative host paths.",
+        "- Do not invoke docker CLI from /shell.",
+    ]
+    if host_path and docker_path:
+        lines.insert(
+            1,
+            f"- Mapped workspace: host `{host_path}` <-> container `{docker_path}`.",
+        )
+    if workdir:
+        lines.append(f"- Container working directory for /shell is `{workdir}`.")
+    return "\n".join(lines)
+
+
+def docker_llm_shell_rules_block(spec: dict | None = None) -> str:
+    body = docker_llm_shell_rules(spec)
+    if not body:
+        return ""
+    return f"<docker_shell_rules>\n{body}\n</docker_shell_rules>"
+
+
 def is_docker_wrapped(cmd: str) -> bool:
     return bool(_DOCKER_EXEC_PREFIX_RE.match(str(cmd or "")))
 
