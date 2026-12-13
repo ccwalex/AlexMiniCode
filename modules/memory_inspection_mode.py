@@ -17,13 +17,13 @@ MEMORY_INSPECTION_DEFAULT_TASK = (
 )
 
 DROP_MEMORY_ENDPOINT_DOC = """
-/drop_memory — {"indices": [int, ...]}
+{"url": "/drop_memory", "payload": {"indices": [int, ...]}}
 Stable slots from <llm_memory_list>; tombstoned entries stay hidden on reload.
 """
 
 INSPECTION_SUBAGENT_DOC = (
-    '/subagent — {"task": str, "role": "review", "files": [paths], "timeout_seconds": int} '
-    "(review-only; implement disabled)"
+    '{"url": "/subagent", "payload": {"task": str, "role": "review", "files": [paths], '
+    '"timeout_seconds": int}} (review-only; implement disabled)'
 )
 
 MEMORY_INSPECTION_SYSTEM_RULES = """
@@ -39,15 +39,15 @@ def build_inspection_endpoints_block(loop: str = "main") -> str:
     """Compact endpoint list for memory_inspection (no /write or /edit)."""
     _ = loop  # same block for main and debug
     parts = [
-        "1. /read — {\"path\": \"relative/path\"}",
-        "2. /shell — {\"cmd\": \"...\"} inspect/validate only; no shell file writes",
+        '1. {"url": "/read", "payload": {"path": "relative/path"}}',
+        '2. {"url": "/shell", "payload": {"cmd": "..."}} inspect/validate only; no shell file writes',
         f"3. {INSPECTION_SUBAGENT_DOC}",
-        "4. /request_feedback — {} final call when reads/shell output is needed",
-        "5. /done — {\"summary\": str}",
-        "6. /write_llm_memory — {\"issue\", \"solution\", \"check\" optional}",
+        '4. {"url": "/request_feedback", "payload": {}} final call when reads/shell output is needed',
+        '5. {"url": "/done", "payload": {"summary": str}}',
+        '6. {"url": "/write_llm_memory", "payload": {"issue", "solution", "check" optional}}',
         "7. " + DROP_MEMORY_ENDPOINT_DOC.strip().replace("\n", " "),
-        '8. /scratchpad — {"action": "read|set|append|clear", "content": "..."}',
-        '9. /drop_cache — {"paths": ["rel/path"]} shrink <file_context> only',
+        '8. {"url": "/scratchpad", "payload": {"action": "read|set|append|clear", "content": "..."}}',
+        '9. {"url": "/drop_cache", "payload": {"paths": ["rel/path"]}} shrink <file_context> only',
     ]
     return "\n\n".join(parts)
 
@@ -96,7 +96,19 @@ def build_memory_inspection_prompts(
 Memory inspection planner: audit <llm_memory_list>, drop bad entries with /drop_memory,
 optionally add consolidated lessons with /write_llm_memory. Read/shell/review-subagent only.
 Return raw JSON list of API calls only (no markdown or fences).
+Each item must use "url" (not "path") and a nested "payload".
+Do not return a bare list of integers. Wrap drops as /drop_memory calls.
 </system>
+
+<output_format>
+Return ONLY a JSON list of API-call objects. Do not wrap in {{"plan": ...}} or {{"calls": ...}}.
+
+Example:
+[
+  {{"url": "/drop_memory", "payload": {{"indices": [2, 5]}}}},
+  {{"url": "/done", "payload": {{"summary": "dropped stale entries 2 and 5"}}}}
+]
+</output_format>
 
 <endpoints>
 {endpoints_block}
@@ -164,7 +176,7 @@ def build_memory_inspection_debug_system_prompt(endpoints_block: str) -> str:
 <system>
 Memory inspection debug planner: repair the failed runtime step only.
 Allowed: read, shell, review /subagent, scratchpad, drop_cache, write_llm_memory, drop_memory, request_feedback, done.
-No /write or /edit. Return raw JSON list only.
+No /write or /edit. Return raw JSON list of API-call objects only (not a bare index list).
 </system>
 
 <output_contract>

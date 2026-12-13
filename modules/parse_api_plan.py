@@ -15,6 +15,7 @@ MODULE_METADATA = {
 
 import ast
 import json
+import os
 
 
 ALLOWED_URLS = {
@@ -58,8 +59,9 @@ def extract_json_candidate(text):
 
     Prefer:
     1. Entire string as JSON.
-    2. First JSON list.
-    3. First JSON object with "calls".
+    2. Leading balanced list/object (ignore trailing commentary).
+    3. First JSON list.
+    4. First JSON object with "calls".
     """
 
     text = strip_code_fences(text)
@@ -67,9 +69,17 @@ def extract_json_candidate(text):
     if not text:
         return text
 
-    # If the whole string already looks like JSON, use it directly.
-    if text[0] in "[{":
+    try:
+        json.loads(text)
         return text
+    except Exception:
+        pass
+
+    if text[0] in "[{":
+        open_c, close_c = ("[", "]") if text[0] == "[" else ("{", "}")
+        leading = _extract_balanced(text, 0, open_c, close_c)
+        if leading:
+            return leading
 
     # Prefer first top-level-looking list.
     list_start = text.find("[")
@@ -154,9 +164,17 @@ def unwrap_raw_response(raw):
     if "calls" in raw:
         return raw
 
+    for key in ("plan", "actions", "steps"):
+        value = raw.get(key)
+        if isinstance(value, list):
+            return value
+
     # Already one call object.
     if "url" in raw and "payload" in raw:
         return [raw]
+
+    if _as_index_list(raw.get("indices")) is not None:
+        return raw
 
     # Common direct text wrappers.
     for key in ["content", "text", "output", "response"]:
@@ -206,11 +224,59 @@ def unwrap_raw_response(raw):
     raise ValueError("could not find API-call list in planner output wrapper")
 
 
+def _coerce_memory_index(raw):
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float) and raw.is_integer():
+        return int(raw)
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return None
+
+
+def _as_index_list(value):
+    if not isinstance(value, list) or not value:
+        return None
+    out = []
+    for item in value:
+        idx = _coerce_memory_index(item)
+        if idx is None or idx < 0:
+            return None
+        out.append(idx)
+    return out
+
+
+def _wrap_drop_memory_indices(indices):
+    return [{"url": "/drop_memory", "payload": {"indices": list(indices)}}]
+
+
+def _maybe_wrap_inspection_index_list(candidate):
+    """Bare index lists from memory_inspection planners are /drop_memory payloads."""
+    if str(os.environ.get("GEN2_JOB_MODE", "") or "").strip() != "memory_inspection":
+        return candidate
+    indices = _as_index_list(candidate)
+    if indices is not None:
+        return _wrap_drop_memory_indices(indices)
+    if isinstance(candidate, dict) and "url" not in candidate:
+        indices = _as_index_list(candidate.get("indices"))
+        if indices is not None:
+            return _wrap_drop_memory_indices(indices)
+        nested = candidate.get("calls")
+        indices = _as_index_list(nested)
+        if indices is not None:
+            return _wrap_drop_memory_indices(indices)
+    return candidate
+
+
 def normalize_candidate(candidate):
+    candidate = _maybe_wrap_inspection_index_list(candidate)
     if isinstance(candidate, dict):
         if "calls" not in candidate:
             raise ValueError("planner output dict missing 'calls' key")
         candidate = candidate["calls"]
+        candidate = _maybe_wrap_inspection_index_list(candidate)
 
     if not isinstance(candidate, list):
         raise ValueError(f"planner output must normalize to a list, got {type(candidate).__name__}")
@@ -249,10 +315,50 @@ def _validate_subagent_batch(calls):
             )
 
 
+def _endpoint_alias(value):
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if text in ALLOWED_URLS:
+        return text
+    if not text.startswith("/"):
+        maybe = "/" + text
+        if maybe in ALLOWED_URLS:
+            return maybe
+    return ""
+
+
+def _normalize_call_shape(call):
+    """Accept path/endpoint aliases and flattened payload fields."""
+    if not isinstance(call, dict):
+        return call
+    raw = dict(call)
+    url = raw.get("url")
+    endpoint = _endpoint_alias(url)
+    if not endpoint:
+        for key in ("path", "endpoint", "action"):
+            endpoint = _endpoint_alias(raw.get(key))
+            if endpoint:
+                raw.pop(key, None)
+                break
+    payload = raw.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
+    else:
+        payload = dict(payload)
+    for key, value in raw.items():
+        if key in {"url", "payload"}:
+            continue
+        if key not in payload:
+            payload[key] = value
+    return {"url": endpoint, "payload": payload}
+
+
 def validate_call(call, index):
     if not isinstance(call, dict):
         raise ValueError(f"call {index} must be a dict")
 
+    call = _normalize_call_shape(call)
     url = call.get("url")
     payload = call.get("payload")
 
@@ -389,15 +495,16 @@ def validate_call(call, index):
             )
         normalized_indices = []
         for j, raw in enumerate(indices):
-            if isinstance(raw, bool) or not isinstance(raw, int):
+            coerced = _coerce_memory_index(raw)
+            if coerced is None:
                 raise ValueError(
                     f"call {index} /drop_memory payload.indices[{j}] must be an int"
                 )
-            if raw < 0:
+            if coerced < 0:
                 raise ValueError(
                     f"call {index} /drop_memory payload.indices[{j}] must be >= 0"
                 )
-            normalized_indices.append(raw)
+            normalized_indices.append(coerced)
         payload["indices"] = normalized_indices
 
     elif url == "/done":
@@ -586,5 +693,13 @@ if __name__ == "__main__":
         }
     ])
     assert not result["success"], result
+
+    result = parse_api_plan(
+        '[{"url": "/done", "payload": {"summary": "ok"}}]\nThanks.'
+    )
+    assert result["success"], result
+
+    result = parse_api_plan({"plan": [{"url": "/done", "payload": {"summary": "ok"}}]})
+    assert result["success"], result
 
     print("PARSE_API_PLAN SELF TEST PASSED")

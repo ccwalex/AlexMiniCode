@@ -89,8 +89,69 @@ class ParseDropMemoryTests(unittest.TestCase):
         self.assertTrue(ok["success"])
         self.assertEqual(ok["calls"][0]["payload"]["indices"], [1, 2])
 
+        coerced = parse_api_plan(
+            [{"url": "/drop_memory", "payload": {"indices": ["1", 2.0]}}]
+        )
+        self.assertTrue(coerced["success"])
+        self.assertEqual(coerced["calls"][0]["payload"]["indices"], [1, 2])
+
         bad = parse_api_plan([{"url": "/drop_memory", "payload": {"indices": []}}])
         self.assertFalse(bad["success"])
+
+    def test_inspection_accepts_bare_index_list(self):
+        from parse_api_plan import parse_api_plan
+
+        with mock.patch.dict(os.environ, {"GEN2_JOB_MODE": "memory_inspection"}):
+            ok = parse_api_plan("[0, 3, 7]\ncorrect list")
+            self.assertTrue(ok["success"], ok)
+            self.assertEqual(ok["calls"][0]["url"], "/drop_memory")
+            self.assertEqual(ok["calls"][0]["payload"]["indices"], [0, 3, 7])
+
+            wrapped = parse_api_plan({"plan": [1, 2]})
+            self.assertTrue(wrapped["success"], wrapped)
+            self.assertEqual(wrapped["calls"][0]["payload"]["indices"], [1, 2])
+
+            indices_obj = parse_api_plan({"indices": [4, 5]})
+            self.assertTrue(indices_obj["success"], indices_obj)
+            self.assertEqual(indices_obj["calls"][0]["payload"]["indices"], [4, 5])
+
+    def test_bare_index_list_rejected_outside_inspection(self):
+        from parse_api_plan import parse_api_plan
+
+        with mock.patch.dict(os.environ, {"GEN2_JOB_MODE": "execution"}):
+            bad = parse_api_plan([0, 3, 7])
+            self.assertFalse(bad["success"])
+
+    def test_path_alias_and_flat_payload(self):
+        from parse_api_plan import parse_api_plan
+
+        raw = [
+            {"path": "/drop_memory", "indices": [75, 76, 77]},
+            {
+                "path": "/write_llm_memory",
+                "issue": "Bare python dies with chrt",
+                "solution": "Use /usr/bin/python3",
+                "check": "chrt: failed",
+            },
+        ]
+        ok = parse_api_plan(raw)
+        self.assertTrue(ok["success"], ok)
+        self.assertEqual(ok["calls"][0]["url"], "/drop_memory")
+        self.assertEqual(ok["calls"][0]["payload"]["indices"], [75, 76, 77])
+        self.assertEqual(ok["calls"][1]["url"], "/write_llm_memory")
+        self.assertEqual(ok["calls"][1]["payload"]["issue"], "Bare python dies with chrt")
+        self.assertNotIn("path", ok["calls"][0]["payload"])
+
+        content_wrapped = {
+            "content": (
+                '[{"path": "/drop_memory", "indices": [1, 2]},'
+                ' {"path": "/done", "summary": "ok"}]'
+            )
+        }
+        wrapped = parse_api_plan(content_wrapped)
+        self.assertTrue(wrapped["success"], wrapped)
+        self.assertEqual(wrapped["calls"][0]["url"], "/drop_memory")
+        self.assertEqual(wrapped["calls"][1]["url"], "/done")
 
 
 class ExecuteInspectionEndpointGatingTests(unittest.TestCase):
@@ -206,13 +267,20 @@ class PromptFormatTests(unittest.TestCase):
 
         from memory_inspection_mode import build_memory_inspection_prompts
 
-        system, _user = build_memory_inspection_prompts("inspect")
+        system, user = build_memory_inspection_prompts("inspect")
         self.assertIn("/drop_memory", system)
         self.assertIn("/write_llm_memory", system)
+        self.assertIn('"url": "/drop_memory"', system)
+        self.assertIn('"url": "/read"', system)
+        self.assertIn('"url": "/write_llm_memory"', system)
+        self.assertIn('use "url" (not "path")', system)
+        self.assertNotIn('/read — {"path"', system)
         self.assertNotIn("Use for new files", system)
         self.assertNotIn("structured modify-in-place", system)
         self.assertIn("review-only", system)
-        self.assertLess(len(system), 2800)
+        self.assertLess(len(system), 4200)
+        self.assertNotIn('"path": "/drop_memory"', user)
+        self.assertNotIn('"path": "/write_llm_memory"', user)
 
     def test_inspection_prompt_lists_memory(self):
         self.tmp = tempfile.TemporaryDirectory()
