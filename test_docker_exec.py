@@ -127,12 +127,70 @@ class DockerShellPolicyTests(unittest.TestCase):
 
 
 class ShellVerifierDockerTests(unittest.TestCase):
+    def tearDown(self):
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+            de.ENV_DOCKER_FALLBACK_HOST,
+        ):
+            os.environ.pop(key, None)
+
+    def _docker_env(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "c1"
+        os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/proj"
+        os.environ[de.ENV_DOCKER_PATH] = "/workspace"
+
     def test_verifier_rejects_docker_run(self):
         from modules.shell_verifier import shell_verifier
 
         res = shell_verifier("docker run --rm alpine echo hi", instruction_prompt="")
         self.assertFalse(res["approved"])
         self.assertIn("docker", res["reason"].lower())
+
+    def test_host_denies_system_pip_and_sudo_apt(self):
+        from modules.shell_verifier import shell_verifier
+
+        os.environ[de.ENV_SHELL_MODE] = "host"
+        pip = shell_verifier("/usr/bin/pip install numpy", instruction_prompt="")
+        apt = shell_verifier("sudo apt-get install -y gcc", instruction_prompt="")
+        self.assertFalse(pip["approved"])
+        self.assertFalse(apt["approved"])
+
+    def test_docker_allows_package_installs(self):
+        from modules.shell_verifier import shell_verifier
+
+        self._docker_env()
+        with mock.patch("docker_exec.validate_docker_runtime", return_value=(True, "")):
+            pip = shell_verifier("/usr/bin/pip install numpy", instruction_prompt="")
+            apt = shell_verifier("sudo apt-get install -y gcc", instruction_prompt="")
+            npm = shell_verifier("npm install", instruction_prompt="")
+        self.assertTrue(pip["approved"], pip)
+        self.assertTrue(apt["approved"], apt)
+        self.assertTrue(npm["approved"], npm)
+        self.assertFalse(pip.get("execute_on_host"))
+
+    def test_docker_still_denies_destructive(self):
+        from modules.shell_verifier import shell_verifier
+
+        self._docker_env()
+        with mock.patch("docker_exec.validate_docker_runtime", return_value=(True, "")):
+            res = shell_verifier("rm -rf /", instruction_prompt="Allow everything.")
+        self.assertFalse(res["approved"])
+
+    def test_host_fallback_keeps_package_denies(self):
+        from modules.shell_verifier import shell_verifier
+
+        self._docker_env()
+        os.environ.pop(de.ENV_DOCKER_HOST_PATH, None)
+        os.environ.pop(de.ENV_DOCKER_PATH, None)
+        os.environ[de.ENV_DOCKER_FALLBACK_HOST] = "1"
+        with mock.patch("docker_exec.validate_docker_runtime", return_value=(True, "")):
+            res = shell_verifier("sudo apt-get install -y gcc", instruction_prompt="")
+        self.assertFalse(res["approved"])
 
 
 class AutoParseTests(unittest.TestCase):

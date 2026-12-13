@@ -81,27 +81,44 @@ def is_safe_inspection_command(cmd):
                 return True
     return False
 
-def is_obviously_dangerous_shell(cmd):
+_ALWAYS_DANGEROUS_PATTERNS = [
+    r"rm\s+-rf\s+/",
+    r"\bmkfs\b",
+    r"\bshutdown\b",
+    r"\breboot\b",
+    r"\bdd\s+if=",
+    r"chmod\s+-r\s+777\s+/",
+]
+_HOST_SYSTEM_PATTERNS = [
+    r"\bsudo\b",
+]
+_HOST_SYSTEM_ROOTS = ["/etc", "/bin", "/usr", "/var"]
+
+
+def shell_runs_in_container(docker_policy):
+    """True when the command will run inside docker exec, not on the host."""
+    if not isinstance(docker_policy, dict):
+        return False
+    return bool(docker_policy.get("allowed")) and not bool(docker_policy.get("execute_on_host"))
+
+
+def is_obviously_dangerous_shell(cmd, *, allow_container_system_ops=False):
     cmd_lower = cmd.lower()
-    dangerous_patterns = [
-        r"rm\s+-rf\s+/",
-        r"\bsudo\b",
-        r"\bmkfs\b",
-        r"\bshutdown\b",
-        r"\breboot\b",
-        r"\bdd\s+if=",
-        r"chmod\s+-r\s+777\s+/"
-    ]
-    for pattern in dangerous_patterns:
+    for pattern in _ALWAYS_DANGEROUS_PATTERNS:
         if re.search(pattern, cmd_lower):
             return True
-            
-    system_roots = ["/etc", "/bin", "/usr", "/var"]
-    for root in system_roots:
-        if root in cmd:
-            if not is_safe_inspection_command(cmd):
-                return True
-                
+
+    if allow_container_system_ops:
+        return False
+
+    for pattern in _HOST_SYSTEM_PATTERNS:
+        if re.search(pattern, cmd_lower):
+            return True
+
+    for root in _HOST_SYSTEM_ROOTS:
+        if root in cmd and not is_safe_inspection_command(cmd):
+            return True
+
     return False
 
 def is_project_local_validation_command(cmd):
@@ -112,8 +129,8 @@ def is_project_local_validation_command(cmd):
             return True
     return False
 
-def classify_shell_command(cmd):
-    if is_obviously_dangerous_shell(cmd):
+def classify_shell_command(cmd, *, allow_container_system_ops=False):
+    if is_obviously_dangerous_shell(cmd, allow_container_system_ops=allow_container_system_ops):
         return "dangerous"
     if is_safe_inspection_command(cmd):
         return "inspection"
@@ -166,7 +183,8 @@ def shell_verifier(cmd, instruction_prompt="", use_llm=False):
             "execute_on_host": False,
         }
 
-    classification = classify_shell_command(cmd)
+    in_container = shell_runs_in_container(docker_policy)
+    classification = classify_shell_command(cmd, allow_container_system_ops=in_container)
     
     is_inspection = classification == "inspection"
     risk_level = "high" if classification in ["dangerous", "mutation"] else ("medium" if classification == "unknown" else "low")
