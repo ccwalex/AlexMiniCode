@@ -119,6 +119,7 @@ button:disabled{opacity:.55;cursor:wait}
 <div class="small" style="align-self:end;padding-bottom:6px"><button type="button" class="secondary" onclick="refreshJobDockerPicker()">Refresh containers</button></div>
 </div>
 <div id="jobDockerHint" class="small muted"></div>
+<label class="small"><input type="checkbox" id="jobDockerFallbackHost"> Fallback to host if project path cannot be mapped to docker (raw <code>docker exec</code>/<code>run</code> in commands is always rejected)</label>
 <label>Shell instructions</label>
 <textarea id="shellPrompt" rows="4">Allow creating and editing project files.
 Allow running Python scripts.
@@ -252,6 +253,7 @@ Do not allow shell redirection for file writes.</textarea>
 <div class="small" style="align-self:end;padding-bottom:6px"><button type="button" class="secondary" onclick="refreshInspDockerPicker()">Refresh containers</button></div>
 </div>
 <div id="inspDockerHint" class="small muted"></div>
+<label class="small"><input type="checkbox" id="inspDockerFallbackHost"> Fallback to host if project path cannot be mapped to docker</label>
 <label>Shell instructions</label>
 <textarea id="inspShellPrompt" rows="4">Inspection only: allow read-only shell (ls, cat, grep, find, head, tail, wc).
 Allow running tests or scripts only when verifying a memory lesson.
@@ -308,6 +310,7 @@ Do not allow file creation, deletion, or shell redirection for writes.</textarea
 <div style="margin-top:8px">
 <label class="small">Default container for new jobs</label>
 <select id="dockerDefaultContainer"><option value="">(none)</option></select>
+<label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="dockerDefaultFallbackHost"> Default for new jobs: fallback to host when project path cannot be mapped to docker</label>
 </div>
 <div class="catalog-head" style="margin-top:12px">
 <h3>Running containers</h3>
@@ -617,6 +620,7 @@ function onInspShellModeChange(){
   const docker=document.getElementById('inspShellMode').value==='docker';
   document.getElementById('inspDockerContainer').disabled=!docker;
   document.getElementById('inspDockerWorkdir').disabled=!docker;
+  document.getElementById('inspDockerFallbackHost').disabled=!docker;
   document.getElementById('inspDockerHint').textContent=docker?'Pick an enabled running container from Docker Config.':'Commands run on the host project root.';
 }
 
@@ -625,7 +629,7 @@ function collectInspShellExecutionPayload(){
   if(mode!=='docker') return {mode:'host'};
   const container=document.getElementById('inspDockerContainer').value.trim();
   const workdir=document.getElementById('inspDockerWorkdir').value.trim();
-  const out={mode:'docker',container};
+  const out={mode:'docker',container,fallback_host:!!document.getElementById('inspDockerFallbackHost').checked};
   if(workdir) out.workdir=workdir;
   return out;
 }
@@ -736,6 +740,7 @@ function onJobShellModeChange(){
   const docker=jobShellMode.value==='docker';
   jobDockerContainer.disabled=!docker;
   jobDockerWorkdir.disabled=!docker;
+  document.getElementById('jobDockerFallbackHost').disabled=!docker;
   jobDockerHint.textContent=docker?'Pick an enabled running container from Docker Config.':'Commands run on the host project root.';
 }
 
@@ -744,7 +749,7 @@ function collectShellExecutionPayload(){
   if(mode!=='docker') return {mode:'host'};
   const container=jobDockerContainer.value.trim();
   const workdir=jobDockerWorkdir.value.trim();
-  const out={mode:'docker',container};
+  const out={mode:'docker',container,fallback_host:!!document.getElementById('jobDockerFallbackHost').checked};
   if(workdir) out.workdir=workdir;
   return out;
 }
@@ -828,6 +833,7 @@ function collectDockerConfigFromUI(){
     default_container:document.getElementById('dockerDefaultContainer').value.trim(),
     workdir_by_container,
     path_map_by_container,
+    default_fallback_host:!!document.getElementById('dockerDefaultFallbackHost').checked,
   };
 }
 
@@ -850,6 +856,7 @@ async function refreshDockerConfigDialog(){
     const config=dockerConfigState.config||{};
     renderDockerConfigRows(containers, config);
     populateDockerDefaultSelect(containers, config);
+    document.getElementById('dockerDefaultFallbackHost').checked=!!config.default_fallback_host;
     status.textContent=dockerConfigState.error?`Docker: ${dockerConfigState.error}`:`${containers.length} running container(s).`;
   }catch(e){
     status.textContent='Failed: '+e.message;

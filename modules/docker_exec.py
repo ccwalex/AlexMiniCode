@@ -39,8 +39,13 @@ ENV_DOCKER_CONTAINER = "AGENT_DOCKER_CONTAINER"
 ENV_DOCKER_WORKDIR = "AGENT_DOCKER_WORKDIR"
 ENV_DOCKER_HOST_PATH = "AGENT_DOCKER_HOST_PATH"
 ENV_DOCKER_PATH = "AGENT_DOCKER_PATH"
+ENV_DOCKER_FALLBACK_HOST = "AGENT_DOCKER_FALLBACK_HOST"
 
 _DOCKER_EXEC_PREFIX_RE = re.compile(r"^\s*docker\s+exec\b", re.IGNORECASE)
+_DOCKER_CLI_INNER_RE = re.compile(
+    r"(?:^|[\s;&|]|&&)\s*docker\s+(?:exec|run|container|compose|build|create)\b",
+    re.IGNORECASE,
+)
 _PATH_BOUNDARY_BEFORE = frozenset(' \t\n\r"\'=:(,[{')
 
 
@@ -54,7 +59,18 @@ def default_docker_config() -> dict:
         "default_container": "",
         "workdir_by_container": {},
         "path_map_by_container": {},
+        "default_fallback_host": False,
     }
+
+
+def _coerce_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return False
 
 
 def normalize_map_path(path: str) -> str:
@@ -325,6 +341,8 @@ def normalize_docker_config(config: dict | None) -> dict:
             if entry:
                 normalized_pmap[key] = entry
         base["path_map_by_container"] = normalized_pmap
+    if "default_fallback_host" in config:
+        base["default_fallback_host"] = _coerce_bool(config.get("default_fallback_host"))
     return base
 
 
@@ -662,6 +680,9 @@ def normalize_shell_execution(
         raise ValueError("shell_execution.container required when mode is docker")
 
     cfg = load_docker_config()
+    fallback_host = _coerce_bool(raw.get("fallback_host"))
+    if not raw.get("fallback_host") and _coerce_bool(cfg.get("default_fallback_host")):
+        fallback_host = True
     workdir = str(raw.get("workdir") or "").strip()
     if not workdir:
         wmap = cfg.get("workdir_by_container") or {}
@@ -704,7 +725,25 @@ def normalize_shell_execution(
     if not workdir and docker_path:
         workdir = docker_path
 
-    out = {"mode": "docker", "container": container}
+    draft = {
+        "mode": "docker",
+        "container": container,
+        "workdir": workdir,
+        "host_path": host_path,
+        "docker_path": docker_path,
+    }
+    if fallback_host and not job_path_map_complete(draft):
+        return {
+            "mode": "host",
+            "fallback_host": True,
+            "fallback_reason": "project_path_not_mapped",
+            "docker_requested": {
+                "container": container,
+                "workdir": workdir or None,
+            },
+        }
+
+    out = {"mode": "docker", "container": container, "fallback_host": fallback_host}
     if workdir:
         out["workdir"] = workdir
     if host_path and docker_path:
@@ -723,6 +762,7 @@ def apply_shell_execution_env(shell_execution: dict | None) -> None:
     workdir = str(shell_execution.get("workdir") or "").strip()
     host_path = normalize_map_path(shell_execution.get("host_path") or "")
     docker_path = normalize_map_path(shell_execution.get("docker_path") or "")
+    fallback_host = _coerce_bool(shell_execution.get("fallback_host"))
 
     if container:
         os.environ[ENV_DOCKER_CONTAINER] = container
@@ -741,6 +781,11 @@ def apply_shell_execution_env(shell_execution: dict | None) -> None:
         os.environ.pop(ENV_DOCKER_HOST_PATH, None)
         os.environ.pop(ENV_DOCKER_PATH, None)
 
+    if fallback_host:
+        os.environ[ENV_DOCKER_FALLBACK_HOST] = "1"
+    else:
+        os.environ.pop(ENV_DOCKER_FALLBACK_HOST, None)
+
 
 def get_shell_execution_from_env() -> dict:
     mode = str(os.environ.get(ENV_SHELL_MODE) or "host").strip().lower()
@@ -758,11 +803,146 @@ def get_shell_execution_from_env() -> dict:
     if host_path and docker_path:
         out["host_path"] = host_path
         out["docker_path"] = docker_path
+    if shell_execution_fallback_host(out):
+        out["fallback_host"] = True
     return out
 
 
 def is_docker_wrapped(cmd: str) -> bool:
     return bool(_DOCKER_EXEC_PREFIX_RE.match(str(cmd or "")))
+
+
+def contains_disallowed_docker_cli(cmd: str) -> bool:
+    """True when inner command tries to invoke docker CLI (bypassing job wrap)."""
+    text = str(cmd or "")
+    if is_docker_wrapped(text):
+        return True
+    return bool(_DOCKER_CLI_INNER_RE.search(text))
+
+
+def command_uses_host_absolute_paths(cmd: str) -> bool:
+    """True when cmd references the host project root as an absolute path."""
+    root = normalize_map_path(_project_root())
+    text = str(cmd or "")
+    if not root or root not in text:
+        return False
+    idx = 0
+    while True:
+        pos = text.find(root, idx)
+        if pos < 0:
+            return False
+        if _is_path_prefix_at(text, pos, root):
+            return True
+        idx = pos + 1
+
+
+def _docker_cli_available() -> tuple[bool, str]:
+    ok, out = _run_docker_json(["version", "--format", "{{.Server.Version}}"], timeout=8.0)
+    if ok:
+        return True, ""
+    return False, out or "docker CLI unavailable"
+
+
+def validate_docker_runtime(spec: dict) -> tuple[bool, str]:
+    """
+    Check whether job docker shell mode can run now (container allowlist + CLI).
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    if spec.get("mode") != "docker":
+        return True, ""
+    container = str(spec.get("container") or "").strip()
+    if not container:
+        return False, "docker shell mode requires a container"
+    ok, err = _docker_cli_available()
+    if not ok:
+        return False, err
+    cfg = load_docker_config()
+    listed = list_running_containers()
+    if not listed.get("success"):
+        return False, listed.get("error") or "cannot list docker containers"
+    containers = listed.get("containers") or []
+    if not _container_is_enabled(container, cfg.get("enabled_containers") or [], containers):
+        return False, f"container {container!r} is not enabled for agent jobs"
+    if not _resolve_container_ref(container, containers):
+        return False, f"container {container!r} is not running"
+    return True, ""
+
+
+def job_path_map_complete(spec: dict | None) -> bool:
+    """True when host_path and docker_path are configured for the job."""
+    spec = spec if isinstance(spec, dict) else {}
+    hp = normalize_map_path(spec.get("host_path") or "")
+    dp = normalize_map_path(spec.get("docker_path") or "")
+    return bool(hp and dp)
+
+
+_PATH_MAP_FALLBACK_MSG = (
+    "Project path could not be mapped to docker for this container."
+)
+
+
+def shell_execution_fallback_host(spec: dict | None) -> bool:
+    spec = spec if isinstance(spec, dict) else get_shell_execution_from_env()
+    if _coerce_bool(spec.get("fallback_host")):
+        return True
+    return os.environ.get(ENV_DOCKER_FALLBACK_HOST, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def docker_shell_policy(cmd: str, spec: dict | None = None) -> dict:
+    """
+    Decide whether /shell may run and whether to execute on host instead of docker.
+
+    Returns dict: allowed (bool), reason (str), execute_on_host (bool).
+    """
+    spec = spec if isinstance(spec, dict) else get_shell_execution_from_env()
+    fallback = shell_execution_fallback_host(spec)
+    cmd = str(cmd or "")
+
+    if contains_disallowed_docker_cli(cmd):
+        return {
+            "allowed": False,
+            "reason": (
+                "Docker CLI commands are not allowed in /shell "
+                "(use job shell mode docker or host instead of docker exec/run)."
+            ),
+            "execute_on_host": False,
+        }
+
+    if spec.get("mode") != "docker":
+        return {"allowed": True, "reason": "host shell mode", "execute_on_host": True}
+
+    ok, err = validate_docker_runtime(spec)
+    if not ok:
+        return {"allowed": False, "reason": err, "execute_on_host": False}
+
+    if not job_path_map_complete(spec):
+        if fallback:
+            return {
+                "allowed": True,
+                "reason": f"{_PATH_MAP_FALLBACK_MSG} Falling back to host.",
+                "execute_on_host": True,
+            }
+        if command_uses_host_absolute_paths(cmd):
+            return {
+                "allowed": False,
+                "reason": (
+                    f"{_PATH_MAP_FALLBACK_MSG} Command uses host absolute paths; "
+                    "enable fallback to host or configure path mapping."
+                ),
+                "execute_on_host": False,
+            }
+        return {
+            "allowed": True,
+            "reason": "docker shell mode (relative paths; no path map)",
+            "execute_on_host": False,
+        }
+
+    return {"allowed": True, "reason": "docker shell mode", "execute_on_host": False}
 
 
 def wrap_docker_exec(cmd: str, container: str, workdir: str | None = None) -> str:
@@ -787,10 +967,15 @@ def wrap_docker_exec(cmd: str, container: str, workdir: str | None = None) -> st
     return " ".join(parts)
 
 
-def maybe_wrap_for_job(cmd: str) -> str:
+def maybe_wrap_for_job(cmd: str, *, force_host: bool = False) -> str:
     """Apply docker exec wrap when AGENT_SHELL_MODE=docker."""
+    if force_host:
+        return cmd
     spec = get_shell_execution_from_env()
     if spec.get("mode") != "docker":
+        return cmd
+    policy = docker_shell_policy(cmd, spec)
+    if policy.get("execute_on_host"):
         return cmd
     inner = str(cmd or "")
     host_path = spec.get("host_path") or ""
@@ -804,8 +989,10 @@ def maybe_wrap_for_job(cmd: str) -> str:
     )
 
 
-def maybe_remap_shell_output(output: str) -> str:
+def maybe_remap_shell_output(output: str, *, force_host: bool = False) -> str:
     """Rewrite container paths in shell output back to host paths for logs and planner feedback."""
+    if force_host:
+        return output
     spec = get_shell_execution_from_env()
     if spec.get("mode") != "docker":
         return output

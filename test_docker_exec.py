@@ -42,6 +42,99 @@ class RewritePathPrefixTests(unittest.TestCase):
         self.assertEqual(de.rewrite_path_prefix(text, p, p), text)
 
 
+class DockerShellPolicyTests(unittest.TestCase):
+    def tearDown(self):
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+            de.ENV_DOCKER_FALLBACK_HOST,
+        ):
+            os.environ.pop(key, None)
+
+    def test_rejects_nested_docker_cli(self):
+        policy = de.docker_shell_policy("docker exec foo bash -lc ls")
+        self.assertFalse(policy["allowed"])
+
+    def test_host_mode_rejects_docker_cli(self):
+        os.environ[de.ENV_SHELL_MODE] = "host"
+        policy = de.docker_shell_policy("docker run ubuntu echo hi")
+        self.assertFalse(policy["allowed"])
+
+    def test_path_map_required_without_fallback(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "c1"
+        root = de.normalize_map_path(de._project_root())
+        cmd = f"python {root}/agent/foo.py"
+        with mock.patch.object(de, "validate_docker_runtime", return_value=(True, "")):
+            policy = de.docker_shell_policy(cmd)
+        self.assertFalse(policy["allowed"])
+        self.assertIn("path map", policy["reason"].lower())
+
+    def test_path_map_fallback_to_host(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "c1"
+        os.environ[de.ENV_DOCKER_FALLBACK_HOST] = "1"
+        root = de.normalize_map_path(de._project_root())
+        cmd = f"python {root}/agent/foo.py"
+        with mock.patch.object(de, "validate_docker_runtime", return_value=(True, "")):
+            policy = de.docker_shell_policy(cmd)
+        self.assertTrue(policy["allowed"])
+        self.assertTrue(policy["execute_on_host"])
+
+    @mock.patch.object(de, "list_running_containers")
+    @mock.patch.object(de, "load_docker_config")
+    def test_normalize_fallback_when_path_not_mapped(self, load_cfg, list_running):
+        load_cfg.return_value = {
+            "enabled_containers": ["web"],
+            "default_container": "",
+            "workdir_by_container": {},
+            "path_map_by_container": {},
+            "default_fallback_host": False,
+        }
+        list_running.return_value = {
+            "success": True,
+            "containers": [
+                {
+                    "id": "abc123",
+                    "name": "web",
+                    "image": "i",
+                    "status": "Up",
+                    "labels": {},
+                    "mounts": [],
+                    "launch": {"WorkingDir": "/app", "Binds": []},
+                }
+            ],
+        }
+        out = de.normalize_shell_execution(
+            {"mode": "docker", "container": "web", "fallback_host": True},
+            validate_running=True,
+        )
+        self.assertEqual(out["mode"], "host")
+        self.assertEqual(out.get("fallback_reason"), "project_path_not_mapped")
+
+    def test_no_fallback_when_docker_runtime_fails(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "missing"
+        os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/p"
+        os.environ[de.ENV_DOCKER_PATH] = "/work"
+        os.environ[de.ENV_DOCKER_FALLBACK_HOST] = "1"
+        with mock.patch.object(de, "validate_docker_runtime", return_value=(False, "not running")):
+            policy = de.docker_shell_policy("pytest -q")
+        self.assertFalse(policy["allowed"])
+
+
+class ShellVerifierDockerTests(unittest.TestCase):
+    def test_verifier_rejects_docker_run(self):
+        from modules.shell_verifier import shell_verifier
+
+        res = shell_verifier("docker run --rm alpine echo hi", instruction_prompt="")
+        self.assertFalse(res["approved"])
+        self.assertIn("docker", res["reason"].lower())
+
+
 class AutoParseTests(unittest.TestCase):
     def test_parse_bind_spec(self):
         p = de.parse_bind_spec("/host/vol:/data:ro")
@@ -300,9 +393,10 @@ class RunShellDockerEnvTests(unittest.TestCase):
         os.environ[de.ENV_DOCKER_CONTAINER] = "ctr"
         from modules.run_shell import run_shell
 
-        run_shell("echo hi", "run-1")
+        run_shell("python train.py", "run-1")
         called_cmd = mock_run.call_args[0][0]
         self.assertTrue(de.is_docker_wrapped(called_cmd))
+        self.assertNotIn("chrt", called_cmd)
 
     @mock.patch("modules.run_shell.subprocess.run")
     def test_run_shell_remaps_output(self, mock_run):

@@ -52,7 +52,6 @@ MODULE_METADATA = {
         "VERIFIER_FALLBACK_PROVIDER": "str",
         "VERIFIER_FALLBACK_MODEL": "str",
         "READ_COMMANDS": "list",
-        "HEAVY_COMMAND_PREFIXES": "list",
         "METAWRITER_MODEL": "str",
         "METAWRITER_EFFORT": "str",
         "BACKGROUND_CONTEXT_ENABLED": "bool",
@@ -118,13 +117,6 @@ class CFG:
     BACKGROUND_CONTEXT_MAX_TOKENS = 4096
     READ_COMMANDS = ["cat", "head", "tail", "wc"]
 
-    HEAVY_COMMAND_PREFIXES = [
-        "python",
-        "python3",
-        "bash",
-        "sh",
-    ]
-
     @classmethod
     def get_timeout(cls, name: str, default: int | None = None) -> int:
         if default is None:
@@ -164,7 +156,6 @@ class CFG:
             "VERIFIER_FALLBACK_PROVIDER": cls.VERIFIER_FALLBACK_PROVIDER,
             "VERIFIER_FALLBACK_MODEL": cls.VERIFIER_FALLBACK_MODEL,
             "READ_COMMANDS": list(cls.READ_COMMANDS),
-            "HEAVY_COMMAND_PREFIXES": list(cls.HEAVY_COMMAND_PREFIXES),
             "METAWRITER_MODEL": cls.METAWRITER_MODEL,
             "METAWRITER_PROVIDER": cls.METAWRITER_PROVIDER,
             "METAWRITER_EFFORT": cls.METAWRITER_EFFORT,

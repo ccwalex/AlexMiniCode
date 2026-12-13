@@ -669,10 +669,11 @@ def execute_api_call(
                 return result
 
             final_cmd = s_res.get("command") or cmd
+            force_host = bool(s_res.get("execute_on_host"))
             run_id = getattr(run_state, "run_id", "default_run_id") if run_state else "default_run_id"
 
             _progress_substep(batch_id, step_index, call, "shell", "running", final_cmd)
-            success, output = run_shell(final_cmd, run_id)
+            success, output = run_shell(final_cmd, run_id, force_host=force_host)
             _progress_substep(
                 batch_id,
                 step_index,

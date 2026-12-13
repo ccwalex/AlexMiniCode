@@ -1,6 +1,7 @@
 import json
 import re
 from build_shell_verifier_prompt import build_shell_verifier_prompt
+from docker_exec import docker_shell_policy
 from call_llm import call_llm_role
 from opencode_session import session_for
 from structured_llm_retry import call_llm_role_with_parse_retry, is_valid_verifier_response
@@ -154,6 +155,17 @@ def shell_verifier(cmd, instruction_prompt="", use_llm=False):
         }
         
     cmd = cmd.strip()
+    docker_policy = docker_shell_policy(cmd)
+    if not docker_policy.get("allowed"):
+        return {
+            "approved": False,
+            "reason": docker_policy.get("reason", "Docker shell not allowed."),
+            "command": None,
+            "is_inspection": False,
+            "risk_level": "high",
+            "execute_on_host": False,
+        }
+
     classification = classify_shell_command(cmd)
     
     is_inspection = classification == "inspection"
@@ -182,13 +194,19 @@ def shell_verifier(cmd, instruction_prompt="", use_llm=False):
             "risk_level": "high"
         }
 
+    execute_on_host = bool(docker_policy.get("execute_on_host"))
+    policy_note = docker_policy.get("reason") or ""
     if not use_llm:
+        reason = "Passed deterministic shell checks; LLM audit disabled."
+        if execute_on_host and policy_note:
+            reason = f"{reason} {policy_note}"
         return {
             "approved": True,
-            "reason": "Passed deterministic shell checks; LLM audit disabled.",
+            "reason": reason,
             "command": cmd,
             "is_inspection": is_inspection,
-            "risk_level": risk_level
+            "risk_level": risk_level,
+            "execute_on_host": execute_on_host,
         }
         
     step = {"action": "run_shell", "cmd": cmd}

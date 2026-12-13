@@ -23,13 +23,12 @@ MODULE_METADATA = {
 }
 
 
-def run_shell(cmd, run_id):
+def run_shell(cmd, run_id, force_host=False):
     """
     Execute an approved shell command from CFG.PROJECT_ROOT.
 
     Behavior:
     - normalizes python3 command prefix to python
-    - prepends chrt scheduling for heavy command prefixes
     - captures stdout/stderr
     - writes combined output to runs/{run_id}.log
     - returns (success, output)
@@ -47,13 +46,11 @@ def run_shell(cmd, run_id):
         cmd,
     )
 
-    # -------- AUTO SCHEDULING --------
-    if any(cmd.strip().startswith(p) for p in CFG.HEAVY_COMMAND_PREFIXES):
-        cmd = f"chrt -r 1 {cmd}"
+    force_host = bool(force_host)
+    cmd = maybe_wrap_for_job(cmd, force_host=force_host)
 
-    cmd = maybe_wrap_for_job(cmd)
-
-    print(f"\n[EXEC CMD] {cmd}")
+    target = "host" if force_host else "docker-or-host"
+    print(f"\n[EXEC CMD] ({target}) {cmd}")
 
     log_path = os.path.join(CFG.RUNS_DIR, f"{run_id}.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -67,8 +64,8 @@ def run_shell(cmd, run_id):
             text=True,
         )
 
-        stdout = maybe_remap_shell_output(result.stdout.strip())
-        stderr = maybe_remap_shell_output(result.stderr.strip())
+        stdout = maybe_remap_shell_output(result.stdout.strip(), force_host=force_host)
+        stderr = maybe_remap_shell_output(result.stderr.strip(), force_host=force_host)
         output = stdout + ("\n" + stderr if stderr else "")
 
         # -------- PRINT OUTPUT --------
