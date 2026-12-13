@@ -303,7 +303,7 @@ Do not allow file creation, deletion, or shell redirection for writes.</textarea
 <div id="dockerModal" class="modal-backdrop">
 <div class="modal wide">
 <h2>Docker Config</h2>
-<div class="small">Choose which running containers appear in the job submit dropdown. Preferences are stored in <code>agent_memory/docker_config.json</code>. Commands use <code>docker exec</code> only (containers must already be running).</div>
+<div class="small">Choose which running containers appear in the job submit dropdown. Preferences are stored in <code>agent_memory/docker_config.json</code>. Commands use <code>docker exec</code> only (containers must already be running). Host/docker paths auto-parse from bind mounts and optional labels (<code>agent.host_path</code>, <code>agent.docker_path</code>, <code>agent.workdir</code>); empty fields fill on refresh.</div>
 <div id="dockerConfigStatus" class="small"></div>
 <div style="margin-top:8px">
 <label class="small">Default container for new jobs</label>
@@ -314,7 +314,7 @@ Do not allow file creation, deletion, or shell redirection for writes.</textarea
 <button type="button" class="secondary" onclick="refreshDockerConfigDialog()">Refresh</button>
 </div>
 <table class="config-table">
-<thead><tr><th>Use in jobs</th><th>Name</th><th>Image</th><th>Status</th><th>Workdir override</th></tr></thead>
+<thead><tr><th>Use in jobs</th><th>Name</th><th>Image</th><th>Status</th><th>Workdir</th><th>Host path</th><th>Docker path</th></tr></thead>
 <tbody id="dockerConfigRows"></tbody>
 </table>
 <button class="good" onclick="saveDockerConfig()">Save</button>
@@ -782,8 +782,9 @@ function renderDockerConfigRows(containers, config){
   const tbody=document.getElementById('dockerConfigRows');
   const enabled=new Set((config?.enabled_containers)||[]);
   const wmap=config?.workdir_by_container||{};
+  const pmap=config?.path_map_by_container||{};
   if(!containers.length){
-    tbody.innerHTML='<tr><td colspan="5" class="small">No running containers (or docker CLI unavailable).</td></tr>';
+    tbody.innerHTML='<tr><td colspan="7" class="small">No running containers (or docker CLI unavailable).</td></tr>';
     return;
   }
   tbody.innerHTML=containers.map(c=>{
@@ -791,12 +792,20 @@ function renderDockerConfigRows(containers, config){
     const key=name;
     const checked=enabled.has(name)||enabled.has(c.id)||c.enabled;
     const wd=String(wmap[name]||wmap[c.id]||c.preferred_workdir||'');
+    const savedMap=(pmap[name]||pmap[c.id]||c.path_map||{});
+    const auto=c.parsed_path_map||c.suggested_path_map||{};
+    const hostVal=String(savedMap.host_path||auto.host_path||'');
+    const dockerVal=String(savedMap.docker_path||auto.docker_path||'');
+    const hostPh=hostVal?'':String(auto.host_path||'');
+    const dockerPh=dockerVal?'':String(auto.docker_path||'');
     return `<tr data-docker-name="${esc(name)}">
 <td><input type="checkbox" class="docker-enabled" ${checked?'checked':''}></td>
 <td><code>${esc(name)}</code></td>
 <td class="small">${esc(c.image||'')}</td>
 <td class="small">${esc(c.status||'')}</td>
 <td><input type="text" class="docker-workdir" value="${esc(wd)}" placeholder="optional"></td>
+<td><input type="text" class="docker-host-path" value="${esc(hostVal)}" placeholder="${esc(hostPh||'host project root')}"></td>
+<td><input type="text" class="docker-container-path" value="${esc(dockerVal)}" placeholder="${esc(dockerPh||'/workspace')}"></td>
 </tr>`;
   }).join('');
 }
@@ -804,16 +813,21 @@ function renderDockerConfigRows(containers, config){
 function collectDockerConfigFromUI(){
   const enabled=[];
   const workdir_by_container={};
+  const path_map_by_container={};
   document.querySelectorAll('#dockerConfigRows tr[data-docker-name]').forEach(row=>{
     const name=row.dataset.dockerName;
     if(row.querySelector('.docker-enabled')?.checked) enabled.push(name);
     const wd=row.querySelector('.docker-workdir')?.value.trim();
     if(wd) workdir_by_container[name]=wd;
+    const hostPath=row.querySelector('.docker-host-path')?.value.trim();
+    const dockerPath=row.querySelector('.docker-container-path')?.value.trim();
+    if(hostPath && dockerPath) path_map_by_container[name]={host_path:hostPath,docker_path:dockerPath};
   });
   return {
     enabled_containers:enabled,
     default_container:document.getElementById('dockerDefaultContainer').value.trim(),
     workdir_by_container,
+    path_map_by_container,
   };
 }
 

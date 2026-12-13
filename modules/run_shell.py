@@ -3,7 +3,7 @@ import re
 import subprocess
 
 from cfg import CFG
-from docker_exec import maybe_wrap_for_job
+from docker_exec import maybe_remap_shell_output, maybe_wrap_for_job
 
 
 MODULE_METADATA = {
@@ -67,8 +67,8 @@ def run_shell(cmd, run_id):
             text=True,
         )
 
-        stdout = result.stdout.strip()
-        stderr = result.stderr.strip()
+        stdout = maybe_remap_shell_output(result.stdout.strip())
+        stderr = maybe_remap_shell_output(result.stderr.strip())
         output = stdout + ("\n" + stderr if stderr else "")
 
         # -------- PRINT OUTPUT --------

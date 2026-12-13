@@ -18,6 +18,107 @@ os.chdir(SOURCE_DIR.parent)
 from modules import docker_exec as de  # noqa: E402
 
 
+class RewritePathPrefixTests(unittest.TestCase):
+    def test_child_path(self):
+        host = "/Volumes/ss990pro/Users/alexpy/Documents/cursor_project"
+        docker = "/workspace"
+        cmd = f"python {host}/agent/modules/foo.py"
+        out = de.rewrite_path_prefix(cmd, host, docker)
+        self.assertEqual(out, f"python {docker}/agent/modules/foo.py")
+
+    def test_exact_path(self):
+        src = "/host/proj"
+        dst = "/app"
+        self.assertEqual(de.rewrite_path_prefix(f"cd {src}", src, dst), f"cd {dst}")
+
+    def test_no_mid_token(self):
+        src = "/Volumes/foo"
+        text = "prefix/Volumes/foo/bar"
+        self.assertEqual(de.rewrite_path_prefix(text, src, "/work"), text)
+
+    def test_equal_paths_noop(self):
+        p = "/same/path"
+        text = f"ls {p}/x"
+        self.assertEqual(de.rewrite_path_prefix(text, p, p), text)
+
+
+class AutoParseTests(unittest.TestCase):
+    def test_parse_bind_spec(self):
+        p = de.parse_bind_spec("/host/vol:/data:ro")
+        self.assertEqual(p["source"], "/host/vol")
+        self.assertEqual(p["destination"], "/data")
+        self.assertFalse(p["named_volume"])
+
+    def test_parse_bind_named_volume_skipped(self):
+        p = de.parse_bind_spec("myvol:/data")
+        self.assertTrue(p["named_volume"])
+        self.assertEqual(de.parse_binds_list(["myvol:/data"]), [])
+
+    def test_container_mounts_merges_binds(self):
+        c = {
+            "mounts": [],
+            "labels": {},
+            "launch": {"Binds": ["/host/proj:/workspace:rw"]},
+        }
+        mounts = de.container_mounts(c)
+        self.assertEqual(len(mounts), 1)
+        self.assertEqual(mounts[0]["destination"], os.path.normpath("/workspace"))
+
+    def test_labels_override_mounts(self):
+        c = {
+            "mounts": [{"source": "/other", "destination": "/mnt"}],
+            "labels": {
+                "agent.host_path": "/labels/host",
+                "agent.docker_path": "/labels/docker",
+            },
+            "launch": {"Binds": []},
+        }
+        with mock.patch.object(de, "_project_root", return_value="/other"):
+            out = de.auto_path_map_from_container(c)
+        self.assertEqual(out["parse_source"], "labels")
+        self.assertEqual(out["host_path"], os.path.normpath("/labels/host"))
+
+    def test_auto_from_binds(self):
+        c = {
+            "mounts": [],
+            "labels": {},
+            "launch": {"Binds": ["/host/volume:/data:rw"]},
+        }
+        with mock.patch.object(de, "_project_root", return_value="/host/volume/app"):
+            out = de.auto_path_map_from_container(c)
+        self.assertEqual(out.get("parse_source"), "binds")
+        self.assertEqual(out["docker_path"], os.path.normpath("/data/app"))
+
+
+class PathMapConfigTests(unittest.TestCase):
+    def test_normalize_docker_config_path_map(self):
+        raw = {
+            "enabled_containers": ["c1"],
+            "path_map_by_container": {
+                "c1": {
+                    "host_path": "/host/proj/",
+                    "docker_path": "/workspace/",
+                }
+            },
+        }
+        out = de.normalize_docker_config(raw)
+        entry = out["path_map_by_container"]["c1"]
+        self.assertEqual(entry["host_path"], os.path.normpath("/host/proj"))
+        self.assertEqual(entry["docker_path"], os.path.normpath("/workspace"))
+
+    def test_suggest_from_mounts(self):
+        mounts = [
+            {"source": "/host/volume", "destination": "/data"},
+        ]
+        with mock.patch.object(de, "_project_root", return_value="/host/volume/project"):
+            out = de.suggest_path_map_from_mounts(mounts, "/host/volume/project")
+        self.assertEqual(out["host_path"], os.path.normpath("/host/volume/project"))
+        self.assertEqual(
+            out["docker_path"],
+            os.path.normpath("/data/project"),
+        )
+
+
 class WrapDockerExecTests(unittest.TestCase):
     def test_wrap_quotes_inner(self):
         wrapped = de.wrap_docker_exec("echo hello world", "mybox")
@@ -65,6 +166,7 @@ class NormalizeShellExecutionTests(unittest.TestCase):
             "enabled_containers": ["web"],
             "default_container": "",
             "workdir_by_container": {},
+            "path_map_by_container": {},
         }
         list_running.return_value = {
             "success": True,
@@ -94,6 +196,7 @@ class NormalizeShellExecutionTests(unittest.TestCase):
             "enabled_containers": [],
             "default_container": "",
             "workdir_by_container": {},
+            "path_map_by_container": {},
         }
         list_running.return_value = {
             "success": True,
@@ -105,6 +208,24 @@ class NormalizeShellExecutionTests(unittest.TestCase):
                 validate_running=True,
             )
 
+    @mock.patch.object(de, "load_docker_config")
+    def test_docker_path_map_from_config(self, load_cfg):
+        load_cfg.return_value = {
+            "enabled_containers": ["web"],
+            "default_container": "",
+            "workdir_by_container": {},
+            "path_map_by_container": {
+                "web": {"host_path": "/host/proj", "docker_path": "/workspace"},
+            },
+        }
+        out = de.normalize_shell_execution(
+            {"mode": "docker", "container": "web"},
+            validate_running=False,
+        )
+        self.assertEqual(out["host_path"], os.path.normpath("/host/proj"))
+        self.assertEqual(out["docker_path"], os.path.normpath("/workspace"))
+        self.assertEqual(out["workdir"], os.path.normpath("/workspace"))
+
 
 class PreferenceFilterTests(unittest.TestCase):
     @mock.patch.object(de, "list_running_containers")
@@ -114,6 +235,7 @@ class PreferenceFilterTests(unittest.TestCase):
             "enabled_containers": ["alpha"],
             "default_container": "alpha",
             "workdir_by_container": {"alpha": "/work"},
+            "path_map_by_container": {},
         }
         list_running.return_value = {
             "success": True,
@@ -131,8 +253,23 @@ class PreferenceFilterTests(unittest.TestCase):
 
 class RunShellDockerEnvTests(unittest.TestCase):
     def tearDown(self):
-        for key in (de.ENV_SHELL_MODE, de.ENV_DOCKER_CONTAINER, de.ENV_DOCKER_WORKDIR):
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+        ):
             os.environ.pop(key, None)
+
+    def test_maybe_wrap_rewrites_paths(self):
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "dev"
+        os.environ[de.ENV_DOCKER_WORKDIR] = "/workspace"
+        os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/proj"
+        os.environ[de.ENV_DOCKER_PATH] = "/workspace"
+        wrapped = de.maybe_wrap_for_job("cat /host/proj/agent/foo.py")
+        self.assertIn("'cat /workspace/agent/foo.py'", wrapped)
 
     def test_maybe_wrap_from_env(self):
         os.environ[de.ENV_SHELL_MODE] = "docker"
@@ -151,7 +288,13 @@ class RunShellDockerEnvTests(unittest.TestCase):
     @mock.patch("modules.run_shell.subprocess.run")
     def test_run_shell_invokes_wrapper(self, mock_run):
         mock_run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
-        for key in (de.ENV_SHELL_MODE, de.ENV_DOCKER_CONTAINER, de.ENV_DOCKER_WORKDIR):
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+        ):
             os.environ.pop(key, None)
         os.environ[de.ENV_SHELL_MODE] = "docker"
         os.environ[de.ENV_DOCKER_CONTAINER] = "ctr"
@@ -160,6 +303,31 @@ class RunShellDockerEnvTests(unittest.TestCase):
         run_shell("echo hi", "run-1")
         called_cmd = mock_run.call_args[0][0]
         self.assertTrue(de.is_docker_wrapped(called_cmd))
+
+    @mock.patch("modules.run_shell.subprocess.run")
+    def test_run_shell_remaps_output(self, mock_run):
+        mock_run.return_value = mock.Mock(
+            returncode=0,
+            stdout="/workspace/agent/foo.py\n",
+            stderr="",
+        )
+        for key in (
+            de.ENV_SHELL_MODE,
+            de.ENV_DOCKER_CONTAINER,
+            de.ENV_DOCKER_WORKDIR,
+            de.ENV_DOCKER_HOST_PATH,
+            de.ENV_DOCKER_PATH,
+        ):
+            os.environ.pop(key, None)
+        os.environ[de.ENV_SHELL_MODE] = "docker"
+        os.environ[de.ENV_DOCKER_CONTAINER] = "ctr"
+        os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/proj"
+        os.environ[de.ENV_DOCKER_PATH] = "/workspace"
+        from modules.run_shell import run_shell
+
+        success, output = run_shell("pwd", "run-2")
+        self.assertTrue(success)
+        self.assertIn("/host/proj/agent/foo.py", output)
 
 
 if __name__ == "__main__":

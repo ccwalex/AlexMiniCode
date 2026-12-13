@@ -37,8 +37,11 @@ RESERVED_MODES = ("auto",)
 ENV_SHELL_MODE = "AGENT_SHELL_MODE"
 ENV_DOCKER_CONTAINER = "AGENT_DOCKER_CONTAINER"
 ENV_DOCKER_WORKDIR = "AGENT_DOCKER_WORKDIR"
+ENV_DOCKER_HOST_PATH = "AGENT_DOCKER_HOST_PATH"
+ENV_DOCKER_PATH = "AGENT_DOCKER_PATH"
 
 _DOCKER_EXEC_PREFIX_RE = re.compile(r"^\s*docker\s+exec\b", re.IGNORECASE)
+_PATH_BOUNDARY_BEFORE = frozenset(' \t\n\r"\'=:(,[{')
 
 
 def _config_path() -> Path:
@@ -50,7 +53,247 @@ def default_docker_config() -> dict:
         "enabled_containers": [],
         "default_container": "",
         "workdir_by_container": {},
+        "path_map_by_container": {},
     }
+
+
+def normalize_map_path(path: str) -> str:
+    """Normalize a path-map directory (no trailing slash except root)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    p = os.path.normpath(raw)
+    if not p or p == ".":
+        return ""
+    if p != "/" and p.endswith(os.sep):
+        p = p.rstrip(os.sep)
+    return p
+
+
+def normalize_path_map_entry(entry: dict | None) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    host_path = normalize_map_path(entry.get("host_path") or "")
+    docker_path = normalize_map_path(entry.get("docker_path") or "")
+    if not host_path or not docker_path:
+        return None
+    return {"host_path": host_path, "docker_path": docker_path}
+
+
+def _is_path_prefix_at(text: str, index: int, src: str) -> bool:
+    if not src or not text.startswith(src, index):
+        return False
+    if index > 0 and text[index - 1] not in _PATH_BOUNDARY_BEFORE:
+        return False
+    end = index + len(src)
+    if end < len(text) and text[end] not in ("/", " ", "\t", "\n", "\r", '"', "'", ")", ",", ";", ":", "|", "&"):
+        return False
+    return True
+
+
+def rewrite_path_prefix(text: str, src: str, dst: str) -> str:
+    """
+    Replace absolute path prefix src with dst in text. Skips mid-token matches.
+    """
+    src = normalize_map_path(src)
+    dst = normalize_map_path(dst)
+    if not src or not dst or src == dst:
+        return text
+    text = str(text or "")
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if _is_path_prefix_at(text, i, src):
+            out.append(dst)
+            i += len(src)
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _project_root() -> str:
+    try:
+        from cfg import CFG
+
+        return str(CFG.PROJECT_ROOT)
+    except Exception:
+        return os.getcwd()
+
+
+_AGENT_LABEL_KEYS = {
+    "host_path": (
+        "agent.host_path",
+        "agent.shell.host_path",
+        "com.agent.host_path",
+    ),
+    "docker_path": (
+        "agent.docker_path",
+        "agent.shell.docker_path",
+        "com.agent.docker_path",
+    ),
+    "workdir": (
+        "agent.workdir",
+        "agent.shell.workdir",
+        "com.agent.workdir",
+    ),
+}
+
+
+def parse_bind_spec(bind: str) -> dict | None:
+    """
+    Parse a HostConfig Binds entry: host-src:container-dst[:mode].
+    Named volumes are returned with named_volume=True (skipped for path mapping).
+    """
+    bind = str(bind or "").strip()
+    if not bind or ":" not in bind:
+        return None
+    parts = bind.rsplit(":", 2)
+    if len(parts) == 3:
+        src, dest, _mode = parts
+    elif len(parts) == 2:
+        src, dest = parts
+    else:
+        return None
+    src = src.strip()
+    dest = dest.strip()
+    if not dest:
+        return None
+    named = not (src.startswith("/") or src.startswith("."))
+    return {
+        "source": src,
+        "destination": dest,
+        "named_volume": named,
+    }
+
+
+def parse_binds_list(binds: list | tuple | None) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(binds, (list, tuple)):
+        return out
+    for item in binds:
+        parsed = parse_bind_spec(str(item or ""))
+        if not parsed or parsed.get("named_volume"):
+            continue
+        out.append(
+            {
+                "source": parsed["source"],
+                "destination": parsed["destination"],
+            }
+        )
+    return out
+
+
+def parse_agent_labels(labels: dict | None) -> dict:
+    """Read agent path annotations from Docker container labels."""
+    labels = labels if isinstance(labels, dict) else {}
+    lower_map = {str(k).lower(): str(v).strip() for k, v in labels.items() if v is not None}
+    out: dict[str, str] = {}
+    for field, candidates in _AGENT_LABEL_KEYS.items():
+        for cand in candidates:
+            val = lower_map.get(cand.lower())
+            if val:
+                out[field] = val
+                break
+    return out
+
+
+def container_mounts(container: dict) -> list[dict]:
+    """Inspect Mounts plus parsed HostConfig Binds (deduped)."""
+    seen: set[tuple[str, str]] = set()
+    merged: list[dict] = []
+    for m in container.get("mounts") or []:
+        if not isinstance(m, dict):
+            continue
+        src = normalize_map_path(str(m.get("source") or ""))
+        dest = normalize_map_path(str(m.get("destination") or ""))
+        if not src or not dest:
+            continue
+        key = (src, dest)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append({"source": src, "destination": dest})
+    launch = container.get("launch") if isinstance(container.get("launch"), dict) else {}
+    for m in parse_binds_list(launch.get("Binds")):
+        src = normalize_map_path(m["source"])
+        dest = normalize_map_path(m["destination"])
+        key = (src, dest)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append({"source": src, "destination": dest})
+    return merged
+
+
+def auto_path_map_from_container(
+    container: dict,
+    project_root: str | None = None,
+) -> dict:
+    """
+    Auto-detect host/docker path map from labels, then bind mounts.
+    Returns host_path, docker_path, optional workdir, and parse_source.
+    """
+    root = project_root or _project_root()
+    labels_parsed = parse_agent_labels(container.get("labels"))
+    hp = normalize_map_path(labels_parsed.get("host_path") or "")
+    dp = normalize_map_path(labels_parsed.get("docker_path") or "")
+    if hp and dp:
+        out: dict = {"host_path": hp, "docker_path": dp, "parse_source": "labels"}
+        wd = normalize_map_path(labels_parsed.get("workdir") or "")
+        if wd:
+            out["workdir"] = wd
+        return out
+
+    mounts = container_mounts(container)
+    suggested = suggest_path_map_from_mounts(mounts, root)
+    if suggested:
+        out = dict(suggested)
+        out["parse_source"] = "binds" if mounts else "mounts"
+        wd = normalize_map_path(labels_parsed.get("workdir") or "")
+        if wd:
+            out["workdir"] = wd
+        return out
+
+    wd = normalize_map_path(labels_parsed.get("workdir") or "")
+    if wd:
+        return {"workdir": wd, "parse_source": "labels"}
+    return {}
+
+
+def suggest_path_map_from_mounts(mounts: list[dict], project_root: str) -> dict:
+    """Suggest host_path / docker_path when a bind mount covers project_root."""
+    root = normalize_map_path(os.path.abspath(project_root))
+    if not root:
+        return {}
+    for m in mounts:
+        if not isinstance(m, dict):
+            continue
+        src = normalize_map_path(str(m.get("source") or ""))
+        dest = normalize_map_path(str(m.get("destination") or ""))
+        if not src or not dest:
+            continue
+        if root == src:
+            return {"host_path": root, "docker_path": dest}
+        prefix = src + os.sep
+        if root.startswith(prefix):
+            rel = os.path.relpath(root, src)
+            docker_path = normalize_map_path(os.path.join(dest, rel))
+            return {"host_path": root, "docker_path": docker_path}
+    return {}
+
+
+def _path_map_for_container_key(cfg: dict, container: str) -> dict | None:
+    pmap = cfg.get("path_map_by_container") or {}
+    if not isinstance(pmap, dict):
+        return None
+    container = str(container or "").strip()
+    if container in pmap:
+        return normalize_path_map_entry(pmap[container])
+    for key, entry in pmap.items():
+        if str(key).strip() == container:
+            return normalize_path_map_entry(entry)
+    return None
 
 
 def normalize_docker_config(config: dict | None) -> dict:
@@ -71,6 +314,17 @@ def normalize_docker_config(config: dict | None) -> dict:
             for k, v in wmap.items()
             if str(k).strip() and str(v).strip()
         }
+    pmap = config.get("path_map_by_container")
+    if isinstance(pmap, dict):
+        normalized_pmap: dict[str, dict] = {}
+        for k, v in pmap.items():
+            key = str(k).strip()
+            if not key:
+                continue
+            entry = normalize_path_map_entry(v if isinstance(v, dict) else None)
+            if entry:
+                normalized_pmap[key] = entry
+        base["path_map_by_container"] = normalized_pmap
     return base
 
 
@@ -149,6 +403,45 @@ def _extract_launch(inspect_row: dict | None) -> dict:
     }
 
 
+def _extract_mounts(inspect_row: dict | None) -> list[dict]:
+    inspect_row = inspect_row if isinstance(inspect_row, dict) else {}
+    mounts = inspect_row.get("Mounts")
+    if not isinstance(mounts, list):
+        return []
+    out: list[dict] = []
+    for m in mounts:
+        if not isinstance(m, dict):
+            continue
+        source = str(m.get("Source") or "").strip()
+        destination = str(m.get("Destination") or "").strip()
+        if source and destination:
+            out.append({"source": source, "destination": destination})
+    return out
+
+
+def _container_preference_rows(cfg: dict, c: dict) -> dict:
+    """Attach workdir, saved path map, and inspect-based suggestions to a container row."""
+    name = c.get("name")
+    cid = c.get("id")
+    wmap = cfg.get("workdir_by_container") or {}
+    preferred_workdir = wmap.get(name) or wmap.get(cid) or ""
+    pmap = _path_map_for_container_key(cfg, name) or _path_map_for_container_key(cfg, cid or "")
+    parsed = auto_path_map_from_container(c)
+    suggested = {
+        k: parsed[k]
+        for k in ("host_path", "docker_path", "workdir")
+        if parsed.get(k)
+    }
+    row_extras = {
+        "preferred_workdir": preferred_workdir,
+        "path_map": pmap or {},
+        "suggested_path_map": suggested,
+        "parsed_path_map": parsed,
+        "parsed_annotations": parse_agent_labels(c.get("labels")),
+    }
+    return row_extras
+
+
 def _merge_ps_inspect(ps_row: dict, inspect_by_id: dict[str, dict]) -> dict:
     cid = str(ps_row.get("ID") or ps_row.get("Id") or "").strip()
     names_raw = str(ps_row.get("Names") or "").strip()
@@ -168,6 +461,7 @@ def _merge_ps_inspect(ps_row: dict, inspect_by_id: dict[str, dict]) -> dict:
 
     image = str(ps_row.get("Image") or "").strip()
     status = str(ps_row.get("Status") or ps_row.get("State") or "").strip()
+    mounts = _extract_mounts(inspect_row)
 
     out = {
         "id": cid,
@@ -175,6 +469,8 @@ def _merge_ps_inspect(ps_row: dict, inspect_by_id: dict[str, dict]) -> dict:
         "image": image,
         "status": status,
         "labels": labels,
+        "mounts": mounts,
+        "parsed_annotations": parse_agent_labels(labels),
         "launch": {
             "Cmd": launch.get("Cmd"),
             "Entrypoint": launch.get("Entrypoint"),
@@ -183,9 +479,36 @@ def _merge_ps_inspect(ps_row: dict, inspect_by_id: dict[str, dict]) -> dict:
             "Runtime": launch.get("Runtime"),
             "DeviceRequests": launch.get("DeviceRequests"),
             "WorkingDir": launch.get("WorkingDir") or "",
+            "Mounts": mounts,
         },
     }
+    merged_mounts = container_mounts(out)
+    out["mounts"] = merged_mounts
+    out["launch"]["Mounts"] = merged_mounts
+    out["parsed_path_map"] = auto_path_map_from_container(out)
     return out
+
+
+def _apply_auto_path_map_from_row(
+    c: dict,
+    host_path: str,
+    docker_path: str,
+    workdir: str,
+) -> tuple[str, str, str]:
+    host_path = normalize_map_path(host_path)
+    docker_path = normalize_map_path(docker_path)
+    if not workdir:
+        ann = parse_agent_labels(c.get("labels"))
+        workdir = str(ann.get("workdir") or "").strip()
+    if not host_path or not docker_path:
+        auto = auto_path_map_from_container(c)
+        if auto.get("host_path") and not host_path:
+            host_path = normalize_map_path(auto["host_path"])
+        if auto.get("docker_path") and not docker_path:
+            docker_path = normalize_map_path(auto["docker_path"])
+        if not workdir and auto.get("workdir"):
+            workdir = str(auto["workdir"]).strip()
+    return host_path, docker_path, workdir
 
 
 def list_running_containers(*, include_inspect: bool = True) -> dict:
@@ -277,8 +600,7 @@ def containers_for_job_picker() -> dict:
         if _container_is_enabled(c.get("name") or c.get("id"), enabled, all_c):
             row = dict(c)
             row["enabled"] = True
-            wmap = cfg.get("workdir_by_container") or {}
-            row["preferred_workdir"] = wmap.get(c.get("name")) or wmap.get(c.get("id")) or ""
+            row.update(_container_preference_rows(cfg, c))
             picked.append(row)
 
     return {
@@ -303,10 +625,7 @@ def bootstrap_docker_api() -> dict:
             list(enabled_set),
             containers,
         )
-        wmap = cfg.get("workdir_by_container") or {}
-        row["preferred_workdir"] = (
-            wmap.get(c.get("name")) or wmap.get(c.get("id")) or ""
-        )
+        row.update(_container_preference_rows(cfg, c))
         annotated.append(row)
 
     return {
@@ -348,6 +667,14 @@ def normalize_shell_execution(
         wmap = cfg.get("workdir_by_container") or {}
         workdir = str(wmap.get(container) or "").strip()
 
+    host_path = normalize_map_path(raw.get("host_path") or "")
+    docker_path = normalize_map_path(raw.get("docker_path") or "")
+    if not host_path or not docker_path:
+        saved = _path_map_for_container_key(cfg, container)
+        if saved:
+            host_path = host_path or saved["host_path"]
+            docker_path = docker_path or saved["docker_path"]
+
     if validate_running:
         listed = list_running_containers()
         if not listed.get("success"):
@@ -362,17 +689,27 @@ def normalize_shell_execution(
         if not resolved:
             raise ValueError(f"container {container!r} is not running")
         container = resolved
-        if not workdir:
-            for c in containers:
-                if container in _container_aliases(c):
-                    workdir = str(
-                        (c.get("launch") or {}).get("WorkingDir") or ""
-                    ).strip()
-                    break
+        for c in containers:
+            if container not in _container_aliases(c):
+                continue
+            if not workdir:
+                workdir = str(
+                    (c.get("launch") or {}).get("WorkingDir") or ""
+                ).strip()
+            host_path, docker_path, workdir = _apply_auto_path_map_from_row(
+                c, host_path, docker_path, workdir
+            )
+            break
+
+    if not workdir and docker_path:
+        workdir = docker_path
 
     out = {"mode": "docker", "container": container}
     if workdir:
         out["workdir"] = workdir
+    if host_path and docker_path:
+        out["host_path"] = host_path
+        out["docker_path"] = docker_path
     return out
 
 
@@ -384,6 +721,8 @@ def apply_shell_execution_env(shell_execution: dict | None) -> None:
 
     container = str(shell_execution.get("container") or "").strip()
     workdir = str(shell_execution.get("workdir") or "").strip()
+    host_path = normalize_map_path(shell_execution.get("host_path") or "")
+    docker_path = normalize_map_path(shell_execution.get("docker_path") or "")
 
     if container:
         os.environ[ENV_DOCKER_CONTAINER] = container
@@ -395,6 +734,13 @@ def apply_shell_execution_env(shell_execution: dict | None) -> None:
     else:
         os.environ.pop(ENV_DOCKER_WORKDIR, None)
 
+    if host_path and docker_path:
+        os.environ[ENV_DOCKER_HOST_PATH] = host_path
+        os.environ[ENV_DOCKER_PATH] = docker_path
+    else:
+        os.environ.pop(ENV_DOCKER_HOST_PATH, None)
+        os.environ.pop(ENV_DOCKER_PATH, None)
+
 
 def get_shell_execution_from_env() -> dict:
     mode = str(os.environ.get(ENV_SHELL_MODE) or "host").strip().lower()
@@ -402,11 +748,16 @@ def get_shell_execution_from_env() -> dict:
         mode = "host"
     container = str(os.environ.get(ENV_DOCKER_CONTAINER) or "").strip()
     workdir = str(os.environ.get(ENV_DOCKER_WORKDIR) or "").strip()
+    host_path = normalize_map_path(os.environ.get(ENV_DOCKER_HOST_PATH) or "")
+    docker_path = normalize_map_path(os.environ.get(ENV_DOCKER_PATH) or "")
     if mode != "docker" or not container:
         return {"mode": "host"}
     out = {"mode": "docker", "container": container}
     if workdir:
         out["workdir"] = workdir
+    if host_path and docker_path:
+        out["host_path"] = host_path
+        out["docker_path"] = docker_path
     return out
 
 
@@ -441,11 +792,28 @@ def maybe_wrap_for_job(cmd: str) -> str:
     spec = get_shell_execution_from_env()
     if spec.get("mode") != "docker":
         return cmd
+    inner = str(cmd or "")
+    host_path = spec.get("host_path") or ""
+    docker_path = spec.get("docker_path") or ""
+    if host_path and docker_path:
+        inner = rewrite_path_prefix(inner, host_path, docker_path)
     return wrap_docker_exec(
-        cmd,
+        inner,
         spec.get("container") or "",
         spec.get("workdir"),
     )
+
+
+def maybe_remap_shell_output(output: str) -> str:
+    """Rewrite container paths in shell output back to host paths for logs and planner feedback."""
+    spec = get_shell_execution_from_env()
+    if spec.get("mode") != "docker":
+        return output
+    host_path = spec.get("host_path") or ""
+    docker_path = spec.get("docker_path") or ""
+    if host_path and docker_path:
+        return rewrite_path_prefix(output, docker_path, host_path)
+    return output
 
 
 if __name__ == "__main__":
