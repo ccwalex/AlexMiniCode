@@ -151,14 +151,24 @@ class ShellVerifierDockerTests(unittest.TestCase):
         self.assertFalse(res["approved"])
         self.assertIn("docker", res["reason"].lower())
 
-    def test_host_denies_system_pip_and_sudo_apt(self):
+    def test_host_allows_usr_bin_python_pip_user(self):
         from modules.shell_verifier import shell_verifier
 
         os.environ[de.ENV_SHELL_MODE] = "host"
-        pip = shell_verifier("/usr/bin/pip install numpy", instruction_prompt="")
+        res = shell_verifier(
+            "/usr/bin/python3 -m pip install --user joblib",
+            instruction_prompt="",
+        )
+        self.assertTrue(res["approved"], res)
+
+    def test_host_denies_sudo_apt_and_system_path_mutation(self):
+        from modules.shell_verifier import shell_verifier
+
+        os.environ[de.ENV_SHELL_MODE] = "host"
         apt = shell_verifier("sudo apt-get install -y gcc", instruction_prompt="")
-        self.assertFalse(pip["approved"])
+        rm_bin = shell_verifier("rm /usr/bin/python3", instruction_prompt="")
         self.assertFalse(apt["approved"])
+        self.assertFalse(rm_bin["approved"])
 
     def test_docker_allows_package_installs(self):
         from modules.shell_verifier import shell_verifier

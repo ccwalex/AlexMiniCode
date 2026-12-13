@@ -93,6 +93,14 @@ _HOST_SYSTEM_PATTERNS = [
     r"\bsudo\b",
 ]
 _HOST_SYSTEM_ROOTS = ["/etc", "/bin", "/usr", "/var"]
+# Executing /usr/bin/python3 is not a system-root mutation; strip those tokens first.
+_LEADING_SYSTEM_BIN_RE = re.compile(
+    r"(^|(?<=&&)|(?<=;)|(?<=\|)|(?<=\n))\s*(?:/usr/local/bin|/usr/bin|/bin)/[\w.+-]+"
+)
+
+
+def _cmd_without_leading_system_binaries(cmd):
+    return _LEADING_SYSTEM_BIN_RE.sub(r"\1", str(cmd or ""))
 
 
 def shell_runs_in_container(docker_policy):
@@ -115,8 +123,9 @@ def is_obviously_dangerous_shell(cmd, *, allow_container_system_ops=False):
         if re.search(pattern, cmd_lower):
             return True
 
+    remainder = _cmd_without_leading_system_binaries(cmd)
     for root in _HOST_SYSTEM_ROOTS:
-        if root in cmd and not is_safe_inspection_command(cmd):
+        if root in remainder and not is_safe_inspection_command(cmd):
             return True
 
     return False
@@ -371,6 +380,9 @@ if __name__ == "__main__":
 
     t10 = shell_verifier("cat code/a.py > code/b.py 2>/dev/null", instruction_prompt="Do not allow shell file writes.")
     assert t10["approved"] == False, t10
+
+    t11 = shell_verifier("/usr/bin/python3 -m pip install --user joblib", instruction_prompt="Allow pip.")
+    assert t11["approved"] == True, t11
 
     assert is_null_sink_redirection_only("pytest 2>/dev/null") is True
     assert is_null_sink_redirection_only("cat a.py > b.py") is False
