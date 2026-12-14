@@ -507,10 +507,50 @@ class RunShellDockerEnvTests(unittest.TestCase):
         success, output = run_shell("python missing.py", "run-fail")
         kwargs = mock_run.call_args.kwargs
         self.assertIs(kwargs.get("stdin"), subprocess.DEVNULL)
+        self.assertIs(kwargs.get("stdout"), subprocess.PIPE)
         self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
+        self.assertNotIn("capture_output", kwargs)
+        self.assertFalse(kwargs.get("capture_output", False))
         self.assertFalse(success)
         self.assertIn("ModuleNotFoundError", output)
         self.assertIn("[exit code 1]", output)
+
+    def test_run_shell_subprocess_kwargs_are_valid(self):
+        """capture_output cannot be combined with stdout/stderr; this is the live conflict."""
+        import tempfile
+
+        from modules.run_shell import run_shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
+                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
+                    success, output = run_shell(
+                        "sh -c 'echo out; echo err >&2; exit 3'",
+                        "run-capture-conflict",
+                        force_host=True,
+                    )
+        self.assertFalse(success)
+        self.assertNotIn("stdout and stderr arguments may not be used with capture_output", output)
+        self.assertIn("out", output)
+        self.assertIn("err", output)
+        self.assertIn("[exit code 3]", output)
+
+    def test_run_shell_host_success_merged_streams(self):
+        import tempfile
+
+        from modules.run_shell import run_shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
+                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
+                    success, output = run_shell(
+                        "printf 'hello\\n'",
+                        "run-capture-ok",
+                        force_host=True,
+                    )
+        self.assertTrue(success)
+        self.assertIn("hello", output)
+        self.assertNotIn("[exit code", output)
 
 
 class DockerLlmPromptRulesTests(unittest.TestCase):
