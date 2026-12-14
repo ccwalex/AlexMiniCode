@@ -41,11 +41,15 @@ class JobWorkerCancelTests(unittest.TestCase):
         self.assertFalse(status["success"])
 
     def test_install_cancel_handlers_writes_cancelled_on_sigterm(self):
-        with patch.object(worker, "write_cancelled_result", wraps=worker.write_cancelled_result) as mocked:
+        with (
+            patch.object(worker, "write_cancelled_result", wraps=worker.write_cancelled_result) as mocked,
+            patch("run_shell.terminate_active_shell_runs", return_value=(True, "no active shell")) as term,
+        ):
             worker.install_cancel_handlers(self.job_dir)
             with self.assertRaises(SystemExit) as ctx:
                 signal.raise_signal(signal.SIGTERM)
             self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+            term.assert_called_once()
             mocked.assert_called_once()
             self.assertEqual(mocked.call_args[0][0], self.job_dir)
             self.assertEqual(mocked.call_args[0][1], signal.SIGTERM)

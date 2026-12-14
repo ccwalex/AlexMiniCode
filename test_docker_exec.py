@@ -288,7 +288,13 @@ class WrapDockerExecTests(unittest.TestCase):
         self.assertIn("mybox", wrapped)
         self.assertIn("bash -c", wrapped)
         self.assertNotIn("bash -lc", wrapped)
-        self.assertIn("'echo hello world'", wrapped)
+        self.assertIn("echo hello world", wrapped)
+
+    def test_wrap_includes_cancellation_trap(self):
+        wrapped = de.wrap_docker_exec("sleep 9", "mybox")
+        self.assertIn("trap", wrapped)
+        self.assertIn("kill -TERM 0", wrapped)
+        self.assertIn("sleep 9", wrapped)
 
     def test_wrap_workdir(self):
         wrapped = de.wrap_docker_exec("pwd", "c1", workdir="/workspace")
@@ -432,7 +438,7 @@ class RunShellDockerEnvTests(unittest.TestCase):
         os.environ[de.ENV_DOCKER_HOST_PATH] = "/host/proj"
         os.environ[de.ENV_DOCKER_PATH] = "/workspace"
         wrapped = de.maybe_wrap_for_job("cat /host/proj/agent/foo.py")
-        self.assertIn("'cat /workspace/agent/foo.py'", wrapped)
+        self.assertIn("cat /workspace/agent/foo.py", wrapped)
 
     def test_maybe_wrap_from_env(self):
         os.environ[de.ENV_SHELL_MODE] = "docker"
@@ -448,9 +454,17 @@ class RunShellDockerEnvTests(unittest.TestCase):
         cmd = de.maybe_wrap_for_job("echo ok")
         self.assertEqual(cmd, "echo ok")
 
-    @mock.patch("modules.run_shell.subprocess.run")
-    def test_run_shell_invokes_wrapper(self, mock_run):
-        mock_run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+    def _mock_shell_popen(self, *, returncode=0, stdout="ok"):
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.returncode = returncode
+        proc.communicate.return_value = (stdout, None)
+        proc.poll.return_value = returncode
+        return proc
+
+    @mock.patch("modules.run_shell.subprocess.Popen")
+    def test_run_shell_invokes_wrapper(self, mock_popen):
+        mock_popen.return_value = self._mock_shell_popen(stdout="ok")
         for key in (
             de.ENV_SHELL_MODE,
             de.ENV_DOCKER_CONTAINER,
@@ -464,16 +478,15 @@ class RunShellDockerEnvTests(unittest.TestCase):
         from modules.run_shell import run_shell
 
         run_shell("python train.py", "run-1")
-        called_cmd = mock_run.call_args[0][0]
+        called_cmd = mock_popen.call_args[0][0]
         self.assertTrue(de.is_docker_wrapped(called_cmd))
         self.assertNotIn("chrt", called_cmd)
 
-    @mock.patch("modules.run_shell.subprocess.run")
-    def test_run_shell_remaps_output(self, mock_run):
-        mock_run.return_value = mock.Mock(
+    @mock.patch("modules.run_shell.subprocess.Popen")
+    def test_run_shell_remaps_output(self, mock_popen):
+        mock_popen.return_value = self._mock_shell_popen(
             returncode=0,
             stdout="/workspace/agent/foo.py\n",
-            stderr="",
         )
         for key in (
             de.ENV_SHELL_MODE,
@@ -493,24 +506,22 @@ class RunShellDockerEnvTests(unittest.TestCase):
         self.assertTrue(success)
         self.assertIn("/host/proj/agent/foo.py", output)
 
-    @mock.patch("modules.run_shell.subprocess.run")
-    def test_run_shell_captures_stderr_and_exit_code(self, mock_run):
+    @mock.patch("modules.run_shell.subprocess.Popen")
+    def test_run_shell_captures_stderr_and_exit_code(self, mock_popen):
         import subprocess
 
-        mock_run.return_value = mock.Mock(
+        mock_popen.return_value = self._mock_shell_popen(
             returncode=1,
             stdout="Traceback (most recent call last):\nModuleNotFoundError: nope",
-            stderr=None,
         )
         from modules.run_shell import run_shell
 
         success, output = run_shell("python missing.py", "run-fail")
-        kwargs = mock_run.call_args.kwargs
+        kwargs = mock_popen.call_args.kwargs
         self.assertIs(kwargs.get("stdin"), subprocess.DEVNULL)
         self.assertIs(kwargs.get("stdout"), subprocess.PIPE)
         self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
-        self.assertNotIn("capture_output", kwargs)
-        self.assertFalse(kwargs.get("capture_output", False))
+        self.assertTrue(kwargs.get("start_new_session"))
         self.assertFalse(success)
         self.assertIn("ModuleNotFoundError", output)
         self.assertIn("[exit code 1]", output)
@@ -551,6 +562,32 @@ class RunShellDockerEnvTests(unittest.TestCase):
         self.assertTrue(success)
         self.assertIn("hello", output)
         self.assertNotIn("[exit code", output)
+
+    def test_terminate_active_shell_runs_stops_sleep(self):
+        import signal
+        import subprocess
+        import tempfile
+        import time
+
+        from modules.run_shell import run_shell, terminate_active_shell_runs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
+                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
+
+                    def run_long():
+                        return run_shell("sleep 30", "run-long", force_host=True)
+
+                    import threading
+
+                    thread = threading.Thread(target=run_long)
+                    thread.start()
+                    time.sleep(0.3)
+                    ok, msg = terminate_active_shell_runs(grace_seconds=0.5)
+                    thread.join(timeout=10)
+                    self.assertTrue(ok, msg)
+
+        self.assertFalse(thread.is_alive())
 
 
 class DockerLlmPromptRulesTests(unittest.TestCase):

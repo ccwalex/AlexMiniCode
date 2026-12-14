@@ -982,6 +982,19 @@ def docker_shell_policy(cmd: str, spec: dict | None = None) -> dict:
     return {"allowed": True, "reason": "docker shell mode", "execute_on_host": False}
 
 
+def wrap_command_for_exec_cancellation(inner: str) -> str:
+    """
+    Wrap a shell command so SIGTERM/SIGINT/SIGHUP inside the exec session
+    tears down the whole in-container foreground process group.
+    """
+    inner = str(inner or "")
+    return (
+        "set -m; "
+        "trap 'kill -TERM 0' TERM INT HUP; "
+        f"{inner}"
+    )
+
+
 def wrap_docker_exec(cmd: str, container: str, workdir: str | None = None) -> str:
     """
     Wrap inner shell command for docker exec. Caller must not pass already-wrapped commands.
@@ -994,7 +1007,8 @@ def wrap_docker_exec(cmd: str, container: str, workdir: str | None = None) -> st
     if is_docker_wrapped(inner):
         return inner
 
-    quoted = shlex.quote(inner)
+    body = wrap_command_for_exec_cancellation(inner)
+    quoted = shlex.quote(body)
     parts = ["docker", "exec"]
     wd = str(workdir or "").strip()
     if wd:

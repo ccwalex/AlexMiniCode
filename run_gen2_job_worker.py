@@ -146,6 +146,12 @@ def install_cancel_handlers(job_dir):
         if handled["done"]:
             raise SystemExit(128 + (signum % 128))
         handled["done"] = True
+        try:
+            from run_shell import terminate_active_shell_runs
+
+            terminate_active_shell_runs()
+        except Exception:
+            pass
         reason = write_cancelled_result(job_dir, signum)
         print(f"\n[JOB CANCELLED] {reason}", flush=True)
         raise SystemExit(128 + (signum % 128))

@@ -1,9 +1,12 @@
 import os
 import re
+import signal
 import subprocess
+import threading
+import time
 
 from cfg import CFG
-from docker_exec import maybe_remap_shell_output, maybe_wrap_for_job
+from docker_exec import get_shell_execution_from_env, maybe_remap_shell_output, maybe_wrap_for_job
 
 
 MODULE_METADATA = {
@@ -15,12 +18,20 @@ MODULE_METADATA = {
             "name": "run_shell",
             "inputs": {
                 "cmd": "str shell command approved by verifier",
-                "run_id": "str or int identifier used to name the run log file"
+                "run_id": "str or int identifier used to name the run log file",
             },
-            "outputs": "tuple (bool, str) where bool indicates command success and str contains combined stdout/stderr or exception text"
-        }
-    ]
+            "outputs": "tuple (bool, str) where bool indicates command success and str contains combined stdout/stderr or exception text",
+        },
+        {
+            "name": "terminate_active_shell_runs",
+            "inputs": {"grace_seconds": "optional float"},
+            "outputs": "tuple (bool, str)",
+        },
+    ],
 }
+
+_active_lock = threading.Lock()
+_active_shell: dict | None = None
 
 
 def _format_shell_capture(stdout: str, returncode: int) -> str:
@@ -30,6 +41,92 @@ def _format_shell_capture(stdout: str, returncode: int) -> str:
     if returncode != 0:
         text = f"{text}\n[exit code {returncode}]"
     return text
+
+
+def _register_active_shell(proc, *, container: str | None) -> None:
+    global _active_shell
+    with _active_lock:
+        _active_shell = {
+            "proc": proc,
+            "container": (str(container).strip() if container else "") or None,
+        }
+
+
+def _clear_active_shell(proc) -> None:
+    global _active_shell
+    with _active_lock:
+        if _active_shell and _active_shell.get("proc") is proc:
+            _active_shell = None
+
+
+def terminate_active_shell_runs(grace_seconds: float = 2.0) -> tuple[bool, str]:
+    """
+    Stop the in-flight /shell subprocess (and its process group).
+
+    Job cancellation calls this before exiting so docker exec sessions do not
+    keep running inside the container after the worker receives SIGTERM.
+    """
+    with _active_lock:
+        entry = dict(_active_shell) if _active_shell else None
+
+    if not entry:
+        return True, "no active shell"
+
+    proc = entry.get("proc")
+    container = entry.get("container")
+    if proc is None:
+        return True, "no active shell"
+
+    try:
+        pid = int(proc.pid)
+    except Exception:
+        return False, "invalid shell pid"
+
+    if pid <= 0:
+        return False, "invalid shell pid"
+
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True, "shell already exited"
+    except Exception as e:
+        return False, f"SIGTERM failed: {e}"
+
+    deadline = time.time() + max(0.0, float(grace_seconds))
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            return True, "shell terminated"
+        time.sleep(0.1)
+
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True, "shell terminated after SIGTERM"
+    except Exception as e:
+        msg = f"SIGKILL failed: {e}"
+    else:
+        msg = "shell killed"
+
+    if container and proc.poll() is None:
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    container,
+                    "bash",
+                    "-c",
+                    "trap 'kill -TERM 0' TERM; kill -TERM 0",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8.0,
+            )
+        except Exception:
+            pass
+
+    return True, msg
 
 
 def run_shell(cmd, run_id, force_host=False):
@@ -46,9 +143,6 @@ def run_shell(cmd, run_id, force_host=False):
     long-running DL training, evaluation, preprocessing, or benchmark runs.
     """
 
-    # -------- FIX PYTHON3 -> PYTHON --------
-    # Replace python3 only when used as the command:
-    # start of command, after newline, after semicolon, or after &&
     cmd = re.sub(
         r'(^|(?<=\n)|(?<=;)|(?<=&&))\s*python3\b',
         r'\1 python',
@@ -64,8 +158,14 @@ def run_shell(cmd, run_id, force_host=False):
     log_path = os.path.join(CFG.RUNS_DIR, f"{run_id}.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
 
+    container = None
+    if not force_host:
+        spec = get_shell_execution_from_env()
+        if spec.get("mode") == "docker":
+            container = str(spec.get("container") or "").strip() or None
+
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             shell=True,
             cwd=CFG.PROJECT_ROOT,
@@ -75,26 +175,33 @@ def run_shell(cmd, run_id, force_host=False):
             text=True,
             encoding="utf-8",
             errors="replace",
+            start_new_session=True,
         )
+        _register_active_shell(proc, container=container)
+        try:
+            stdout, _ = proc.communicate()
+            returncode = int(proc.returncode or 0)
+        finally:
+            _clear_active_shell(proc)
 
         combined = maybe_remap_shell_output(
-            (result.stdout or "").strip(),
+            (stdout or "").strip(),
             force_host=force_host,
         )
-        output = _format_shell_capture(combined, result.returncode)
+        output = _format_shell_capture(combined, returncode)
 
         if combined and combined != "(no output)":
             print("\n--- OUTPUT ---")
             print(combined[-1000:])
         else:
             print("\n--- NO OUTPUT ---")
-            if result.returncode != 0:
-                print(f"[exit code {result.returncode}]")
+            if returncode != 0:
+                print(f"[exit code {returncode}]")
 
         with open(log_path, "w") as f:
             f.write(output)
 
-        success = result.returncode == 0
+        success = returncode == 0
         return success, output
 
     except Exception as e:
