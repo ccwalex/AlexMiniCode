@@ -383,12 +383,13 @@ def execute_debug_v2(
 
         _print_debug_execution(status, exec_res, results)
 
+        outputs_str = _append_debug_turn_feedback(
+            outputs_str,
+            exec_res,
+            run_state,
+        )
+
         if status == "request_feedback":
-            outputs_str = _append_debug_turn_feedback(
-                outputs_str,
-                exec_res,
-                run_state,
-            )
             print("[Debug Loop] request_feedback received; continuing to next debug iteration")
             continue
         elif status == "done":
@@ -411,12 +412,17 @@ def execute_debug_v2(
                 "shell_feedback": shell_feedback,
             }
         elif status == "completed":
-            outputs_str = _append_debug_turn_feedback(
+            outputs_str = append_bounded(
                 outputs_str,
-                exec_res,
-                run_state,
-                plan=plan,
-                completed=True,
+                format_completed_batch_note(
+                    plan,
+                    tag="completed_debug_batch",
+                    guidance=(
+                        "The previous debug API batch executed successfully but did not call /done. "
+                        "Do not repeat these successful calls. Continue repair and use /done only "
+                        "after the failed step has been revalidated."
+                    ),
+                ),
             )
             current_failed_call = None
             current_failed_result = {
