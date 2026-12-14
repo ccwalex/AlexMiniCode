@@ -640,14 +640,14 @@ def _run_task_v2(
         )
         outputs += "\n"
 
-        if status == "request_feedback":
-            shell_context, execution_notes = merge_execution_turn_feedback(
-                execution_result,
-                run_state=run_state,
-                shell_context=shell_context,
-                execution_notes=execution_notes,
-            )
+        shell_context, execution_notes = merge_execution_turn_feedback(
+            execution_result,
+            run_state=run_state,
+            shell_context=shell_context,
+            execution_notes=execution_notes,
+        )
 
+        if status == "request_feedback":
             feedback_loops += 1
             print("\n[Request Feedback Triggered]")
             print(f"[file_context paths] {list(read_cache.keys())}")
@@ -671,12 +671,6 @@ def _run_task_v2(
             }
 
         if status == "completed":
-            shell_context, execution_notes = merge_execution_turn_feedback(
-                execution_result,
-                run_state=run_state,
-                shell_context=shell_context,
-                execution_notes=execution_notes,
-            )
             execution_notes = _append_bounded(
                 execution_notes,
                 format_completed_batch_note(calls),

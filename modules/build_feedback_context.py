@@ -47,7 +47,13 @@ def build_shell_feedback_context(run_state, max_chars=8000, start_index=0):
         for sh in shells[start_index:]:
             cmd = sh.get("cmd", "")
             out = sh.get("output", "")
-            feedback_parts.append(f'<shell cmd="{cmd}">')
+            ok = sh.get("success")
+            ok_attr = (
+                f' success="{str(bool(ok)).lower()}"'
+                if ok is not None
+                else ""
+            )
+            feedback_parts.append(f'<shell cmd="{cmd}"{ok_attr}>')
             feedback_parts.append(truncate_text(out, 2000, tail=True))
             feedback_parts.append("</shell>")
 
@@ -86,6 +92,7 @@ def shell_feedback_from_execution_result(execution_result, run_state=None):
 
         payload = result.get("payload") or {}
         cmd = str(payload.get("cmd") or "").strip()
+        ok = bool(result.get("success"))
         output = result.get("output")
 
         if isinstance(output, dict):
@@ -98,11 +105,14 @@ def shell_feedback_from_execution_result(execution_result, run_state=None):
         else:
             text = output
 
+        if not str(text or "").strip():
+            text = result.get("error")
+
         text = str(text or "").strip()
         if not text and not cmd:
             continue
 
-        blocks.append(f'<shell cmd="{cmd}">')
+        blocks.append(f'<shell cmd="{cmd}" success="{str(ok).lower()}">')
         blocks.append(text or "(no output)")
         blocks.append("</shell>")
 
@@ -329,6 +339,7 @@ if __name__ == "__main__":
         "results": [
             {
                 "url": "/shell",
+                "success": True,
                 "payload": {"cmd": "pytest"},
                 "output": {"output": "1 passed"},
             },
@@ -349,7 +360,50 @@ if __name__ == "__main__":
     }
     shell_context, notes = merge_execution_turn_feedback(exec_result, run_state=run_state)
     assert "pytest" in shell_context
+    assert 'success="true"' in shell_context
     assert "found issue" in notes
+
+    failed_shell_batch = {
+        "results": [
+            {
+                "url": "/shell",
+                "success": False,
+                "payload": {"cmd": "python fail.py"},
+                "output": "",
+                "error": "Traceback\nModuleNotFoundError\n[exit code 1]",
+            },
+            {
+                "url": "/write",
+                "success": False,
+                "payload": {"path": "x.py"},
+                "error": "write failed",
+            },
+        ]
+    }
+    failed_fb, _ = merge_execution_turn_feedback(failed_shell_batch, run_state=run_state)
+    assert "fail.py" in failed_fb
+    assert "ModuleNotFoundError" in failed_fb
+    assert 'success="false"' in failed_fb
+
+    ok_shell_failed_batch = {
+        "status": "failed",
+        "results": [
+            {
+                "url": "/shell",
+                "success": True,
+                "payload": {"cmd": "pytest -q"},
+                "output": "1 passed",
+            },
+            {
+                "url": "/write",
+                "success": False,
+                "error": "verify failed",
+            },
+        ],
+    }
+    ok_fb, _ = merge_execution_turn_feedback(ok_shell_failed_batch, run_state=run_state)
+    assert "1 passed" in ok_fb
+    assert 'success="true"' in ok_fb
     note = format_completed_batch_note([{"url": "/shell", "payload": {"cmd": "pytest"}}])
     assert "<completed_batch>" in note
     assert "pytest" in note

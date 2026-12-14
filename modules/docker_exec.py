@@ -995,12 +995,12 @@ def wrap_docker_exec(cmd: str, container: str, workdir: str | None = None) -> st
         return inner
 
     quoted = shlex.quote(inner)
-    parts = ["docker", "exec", "-i"]
+    parts = ["docker", "exec"]
     wd = str(workdir or "").strip()
     if wd:
         parts.extend(["-w", wd])
     parts.append(container)
-    parts.extend(["bash", "-lc", quoted])
+    parts.extend(["bash", "-c", quoted])
     return " ".join(parts)
 
 

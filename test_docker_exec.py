@@ -283,9 +283,11 @@ class PathMapConfigTests(unittest.TestCase):
 class WrapDockerExecTests(unittest.TestCase):
     def test_wrap_quotes_inner(self):
         wrapped = de.wrap_docker_exec("echo hello world", "mybox")
-        self.assertIn("docker exec -i", wrapped)
+        self.assertIn("docker exec", wrapped)
+        self.assertNotIn("docker exec -i", wrapped)
         self.assertIn("mybox", wrapped)
-        self.assertIn("bash -lc", wrapped)
+        self.assertIn("bash -c", wrapped)
+        self.assertNotIn("bash -lc", wrapped)
         self.assertIn("'echo hello world'", wrapped)
 
     def test_wrap_workdir(self):
@@ -490,6 +492,25 @@ class RunShellDockerEnvTests(unittest.TestCase):
         success, output = run_shell("pwd", "run-2")
         self.assertTrue(success)
         self.assertIn("/host/proj/agent/foo.py", output)
+
+    @mock.patch("modules.run_shell.subprocess.run")
+    def test_run_shell_captures_stderr_and_exit_code(self, mock_run):
+        import subprocess
+
+        mock_run.return_value = mock.Mock(
+            returncode=1,
+            stdout="Traceback (most recent call last):\nModuleNotFoundError: nope",
+            stderr=None,
+        )
+        from modules.run_shell import run_shell
+
+        success, output = run_shell("python missing.py", "run-fail")
+        kwargs = mock_run.call_args.kwargs
+        self.assertIs(kwargs.get("stdin"), subprocess.DEVNULL)
+        self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
+        self.assertFalse(success)
+        self.assertIn("ModuleNotFoundError", output)
+        self.assertIn("[exit code 1]", output)
 
 
 class DockerLlmPromptRulesTests(unittest.TestCase):

@@ -23,13 +23,22 @@ MODULE_METADATA = {
 }
 
 
+def _format_shell_capture(stdout: str, returncode: int) -> str:
+    text = str(stdout or "").strip()
+    if not text:
+        text = "(no output)"
+    if returncode != 0:
+        text = f"{text}\n[exit code {returncode}]"
+    return text
+
+
 def run_shell(cmd, run_id, force_host=False):
     """
     Execute an approved shell command from CFG.PROJECT_ROOT.
 
     Behavior:
     - normalizes python3 command prefix to python
-    - captures stdout/stderr
+    - captures stdout/stderr (merged)
     - writes combined output to runs/{run_id}.log
     - returns (success, output)
 
@@ -61,26 +70,27 @@ def run_shell(cmd, run_id, force_host=False):
             shell=True,
             cwd=CFG.PROJECT_ROOT,
             capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
-        stdout = maybe_remap_shell_output(result.stdout.strip(), force_host=force_host)
-        stderr = maybe_remap_shell_output(result.stderr.strip(), force_host=force_host)
-        output = stdout + ("\n" + stderr if stderr else "")
+        combined = maybe_remap_shell_output(
+            (result.stdout or "").strip(),
+            force_host=force_host,
+        )
+        output = _format_shell_capture(combined, result.returncode)
 
-        # -------- PRINT OUTPUT --------
-        if stdout:
-            print("\n--- STDOUT ---")
-            print(stdout[-1000:])
-
-        if stderr:
-            print("\n--- STDERR ---")
-            print(stderr[-1000:])
-
-        if not stdout and not stderr:
+        if combined and combined != "(no output)":
+            print("\n--- OUTPUT ---")
+            print(combined[-1000:])
+        else:
             print("\n--- NO OUTPUT ---")
+            if result.returncode != 0:
+                print(f"[exit code {result.returncode}]")
 
-        # -------- SAVE LOG --------
         with open(log_path, "w") as f:
             f.write(output)
 
