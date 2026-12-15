@@ -28,13 +28,15 @@ MODULE_METADATA = {
             "inputs": {
                 "read_cache": "dict mapping project-relative file paths to file content",
                 "code_tables": "dict or None mapping paths to optional code table text",
-                "path_order": "list or None preferred path ordering before remaining cache keys"
+                "path_order": "list or None preferred path ordering before remaining cache keys",
+                "table_cache": "dict or None mutable cache of content-hash keys to code table strings"
             },
             "outputs": "str <file_context> block or empty string when no files"
         }
     ]
 }
 
+import hashlib
 import json
 
 from build_block_table import build_block_table
@@ -126,11 +128,17 @@ def _ordered_paths(read_cache, path_order=None):
     return paths
 
 
+def _table_cache_key(path: str, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"{path}:{digest}"
+
+
 def render_file_context(
     read_cache,
     code_tables=None,
     path_order=None,
     max_chars_per_file=None,
+    table_cache=None,
 ):
     """
     Render all cached file contents as one <file_context> block.
@@ -156,16 +164,22 @@ def render_file_context(
         parts.append("</content>")
 
         code_table = None
-        try:
-            code_type = infer_code_type(path, text)
-            blocks = build_block_table(text, path, code_type, 10, 1)
-            if blocks:
-                code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
-        except Exception:
-            code_table = None
+        cache_key = _table_cache_key(path, text)
+        if isinstance(table_cache, dict) and cache_key in table_cache:
+            code_table = table_cache.get(cache_key)
+        if not code_table:
+            try:
+                code_type = infer_code_type(path, text)
+                blocks = build_block_table(text, path, code_type, 10, 1)
+                if blocks:
+                    code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
+            except Exception:
+                code_table = None
 
         if not code_table:
             code_table = code_tables.get(path)
+        if code_table and isinstance(table_cache, dict):
+            table_cache[cache_key] = code_table
         if code_table and str(code_table).strip():
             parts.append("<code_table>")
             parts.append(str(code_table).strip())

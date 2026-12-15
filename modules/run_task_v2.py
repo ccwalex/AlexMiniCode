@@ -46,8 +46,10 @@ from extract_task_context import (
 from render_file_context import refresh_read_cache, render_file_context
 from build_feedback_context import (
     append_bounded,
+    compact_calls_for_note,
     format_completed_batch_note,
     merge_execution_turn_feedback,
+    shell_feedback_context_enabled,
 )
 from job_restart import persist_rewritten_task_from_env
 from plugins.background_context_plugin import rewrite_task
@@ -251,14 +253,21 @@ def _call_planner_llm(
         },
     ]
 
+    parse_state = {"error": "invalid API plan"}
+
+    def _planner_parse_valid(raw):
+        parsed = parse_api_plan(raw)
+        if parsed.get("success") and parsed.get("calls"):
+            return True
+        parse_state["error"] = str(parsed.get("error") or "invalid API plan")
+        return False
+
     with opencode_session_scope(_planner_session_id(iteration, memory_inspection)):
         return call_llm_role_with_parse_retry(
             role="main_planner",
             messages=messages,
-            is_valid=lambda raw: bool(
-                parse_api_plan(raw).get("success")
-                and parse_api_plan(raw).get("calls")
-            ),
+            is_valid=_planner_parse_valid,
+            failure_note_builder=lambda _raw: parse_state["error"],
             parse_fallback_kind="execution",
             llm_call=call_llm_role,
             max_tokens=max_tokens,
@@ -407,6 +416,7 @@ def _run_task_v2(
     shell_context = ""
     execution_notes = ""
     outputs = ""
+    block_table_cache = {}
     main_scratchpad = Scratchpad(name="main")
     original_task = task
     module_registry_block = extract_module_registry_block(task)
@@ -520,6 +530,7 @@ def _run_task_v2(
                 read_cache,
                 code_tables=attached_code_tables,
                 path_order=attached_paths,
+                table_cache=block_table_cache,
             )
             if memory_inspection:
                 system_prompt, user_prompt = build_memory_inspection_prompts(
@@ -671,10 +682,11 @@ def _run_task_v2(
             }
 
         if status == "completed":
-            execution_notes = _append_bounded(
-                execution_notes,
-                format_completed_batch_note(calls),
-            )
+            if shell_feedback_context_enabled():
+                execution_notes = _append_bounded(
+                    execution_notes,
+                    format_completed_batch_note(calls),
+                )
             print("\n[Main Loop] API batch completed without /done; requesting another planner turn")
             continue
 
@@ -806,6 +818,7 @@ def _run_task_v2(
                     code_tables=attached_code_tables,
                     attached_paths=attached_paths,
                     main_iteration=iteration,
+                    block_table_cache=block_table_cache,
                 )
 
                 outputs += "\n[execute_debug_v2]\n"
@@ -868,10 +881,10 @@ def _run_task_v2(
 <debug_failure>
 {reason}
 <completed_main_plan_calls>
-{json.dumps(completed_calls, ensure_ascii=False)}
+{json.dumps(compact_calls_for_note(completed_calls), ensure_ascii=False)}
 </completed_main_plan_calls>
 <remaining_main_plan_calls>
-{json.dumps(remaining_calls, ensure_ascii=False)}
+{json.dumps(compact_calls_for_note(remaining_calls), ensure_ascii=False)}
 </remaining_main_plan_calls>
 </debug_failure>
 """)
@@ -879,10 +892,11 @@ def _run_task_v2(
                     retries += 1
                     break
 
-                execution_notes = _append_bounded(
-                    execution_notes,
-                    _format_debug_remarks(debug_result),
-                )
+                if shell_feedback_context_enabled():
+                    execution_notes = _append_bounded(
+                        execution_notes,
+                        _format_debug_remarks(debug_result),
+                    )
 
                 if not remaining_calls:
                     execution_notes = _append_bounded(
@@ -986,18 +1000,19 @@ def _run_task_v2(
                             shell_context=shell_context,
                             execution_notes=execution_notes,
                         )
-                        execution_notes = _append_bounded(
-                            execution_notes,
-                            format_completed_batch_note(
-                                pending_resume_calls,
-                                tag="completed_resume_batch",
-                                guidance=(
-                                    "All resumed calls executed, but no /done call was reached. "
-                                    "Do not repeat these successful calls. Continue with a planner turn "
-                                    "for explicit task completion."
+                        if shell_feedback_context_enabled():
+                            execution_notes = _append_bounded(
+                                execution_notes,
+                                format_completed_batch_note(
+                                    pending_resume_calls,
+                                    tag="completed_resume_batch",
+                                    guidance=(
+                                        "All resumed calls executed, but no /done call was reached. "
+                                        "Do not repeat these successful calls. Continue with a planner turn "
+                                        "for explicit task completion."
+                                    ),
                                 ),
-                            ),
-                        )
+                            )
                         print(
                             "\n[Main Loop] Resumed batch completed without /done; "
                             "returning to planner"
