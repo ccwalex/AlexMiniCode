@@ -400,6 +400,13 @@ def _run_task_v2(
 
         maybe_preflight_opencode_role_models()
 
+    # Review subagents never get block tables: the seeded context omits them,
+    # so the child loop must too; implement subagents keep them for /edit ids.
+    child_include_code_tables = True
+    if _subagent_depth() >= 1:
+        child_role = str(os.environ.get("AGENT_SUBAGENT_ROLE") or "review").strip().lower()
+        child_include_code_tables = child_role not in ("review", "explore")
+
     run_state = RunState(task=task)
     read_cache = {}
     attached_paths = []
@@ -544,6 +551,7 @@ def _run_task_v2(
                 code_tables=attached_code_tables,
                 path_order=attached_paths,
                 table_cache=block_table_cache,
+                include_code_tables=child_include_code_tables,
             )
             if memory_inspection:
                 system_prompt, user_prompt = build_memory_inspection_prompts(

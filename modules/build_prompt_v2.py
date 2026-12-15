@@ -35,27 +35,38 @@ def _include_endpoint(allowed, url):
     return allowed is None or url in allowed
 
 
-def _build_compact_child_endpoints_block(allowed, loop="main"):
-    """Minimal endpoint docs for subagent workers (token-optimized)."""
+def _build_compact_child_endpoints_block(allowed, loop="main", role=None):
+    """Compact but explicit endpoint docs for subagent workers (token-optimized)."""
     parts = []
     index = 1
 
     if _include_endpoint(allowed, "/read"):
         parts.append(
-            f'{index}. /read\n{{"path"}} search<file_context> first; load if missing; '
-            "no re-read unchanged; inspect→/request_feedback"
+            f'{index}. /read\n'
+            '{"path"} Load one file into <file_context>; its content only appears in the '
+            "NEXT prompt. Search <file_context> first; never re-read a file already listed "
+            "there unchanged. If this turn only inspects, end it with /request_feedback."
         )
         index += 1
 
     if _include_endpoint(allowed, "/write"):
-        parts.append(f'{index}. /write\n{{"path","content"}} full file only')
+        parts.append(
+            f'{index}. /write\n'
+            '{"path","content"} Create or overwrite a file. '
+            "content = complete final file content, never a diff or fragment."
+        )
         index += 1
 
     if _include_endpoint(allowed, "/edit"):
         parts.append(
-            f'{index}. /edit\n{{"path","edit_fn"}}\n'
-            "edit_fn(code): blocks();get(id);replace(id);replace_text(id,old,new,all=True);"
-            "insert_before/after(id,t);append_inside(id,t);delete(id); ids=<code_table>"
+            f'{index}. /edit\n'
+            '{"path","edit_fn"} Modify a file in place. edit_fn is a Python function string:\n'
+            'def edit(code):\n    code.replace_text(id, "old", "new", all=True)\n    return code\n'
+            "Methods: blocks(); get(id); replace(id,content); replace_text(id,old,new,all=True); "
+            "insert_before(id,text); insert_after(id,text); append_inside(id,text); delete(id). "
+            "insert_*/append/delete take a block id; all=True only on replace_text. "
+            "Block ids come from <code_table>; /read the file first if it has none; "
+            "check text with code.get(id) before replacing."
         )
         index += 1
 
@@ -63,32 +74,53 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
         docker_fs = docker_llm_shell_rules()
         docker_fs_lines = f"\n{docker_fs}" if docker_fs else ""
         parts.append(
-            f'{index}. /shell\n{{"cmd"}} no shell writes; inspect→/request_feedback'
+            f'{index}. /shell\n'
+            '{"cmd"} Run an inspect command: ls/cat/head/tail/grep/find/wc. '
+            "No file writes: >, >>, tee, sed -i, heredoc, echo-to-file are forbidden; "
+            "mutate files via /write or /edit. "
+            "Output appears in the NEXT prompt; end inspection-only turns with /request_feedback."
             f"{docker_fs_lines}"
         )
         index += 1
 
     if _include_endpoint(allowed, "/request_feedback"):
         parts.append(
-            f"{index}. /request_feedback\n{{}} last on inspect turn; not error handler"
+            f"{index}. /request_feedback\n"
+            "{} Ends the turn. Use it as the LAST call of an inspection turn "
+            "(reads/shell) so this turn's results are returned in the next prompt. "
+            "Not an error handler: fix validation mistakes locally; execution failures end the run."
         )
         index += 1
 
     if _include_endpoint(allowed, "/done"):
-        parts.append(f'{index}. /done\n{{"summary"}}')
+        if role == "review":
+            done_hint = "summary = findings/verdict"
+        elif role == "implement":
+            done_hint = "summary = changed paths + how you verified"
+        else:
+            done_hint = "summary = brief outcome"
+        parts.append(
+            f'{index}. /done\n'
+            f'{{"summary"}} Final call; ends the run. {done_hint}. '
+            "If the task is ambiguous or missing information, state exactly what is missing in summary."
+        )
         index += 1
 
     if _include_endpoint(allowed, "/scratchpad"):
         parts.append(
-            f'{index}. /scratchpad\n{{"action":"read|set|append|clear","content"}} '
-            "every turn; prefer append; persists"
+            f'{index}. /scratchpad\n'
+            '{"action":"read|set|append|clear","content"} Persistent notes that survive turns '
+            "and peer repairs. Append new findings every turn — especially shell results you "
+            "will need later — and always before /drop_cache."
         )
         index += 1
 
     if _include_endpoint(allowed, "/drop_cache"):
         parts.append(
-            f'{index}. /drop_cache\n{{"paths"}} /scratchpad first; keep paths needed this turn; '
-            "/read reloads; no /request_feedback"
+            f'{index}. /drop_cache\n'
+            '{"paths"} Remove paths from <file_context> next turn; files stay on disk and '
+            "/read reloads them. Save needed findings to /scratchpad first; keep paths you "
+            "still need this turn. Does not end the turn (unlike /request_feedback)."
         )
         index += 1
 
@@ -98,7 +130,7 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
 def _build_endpoints_block(allowed, subagent_doc, loop="main", child_role=None):
     """Build numbered endpoint docs; allowed=None means parent planner (all endpoints)."""
     if child_role in ("review", "implement"):
-        return _build_compact_child_endpoints_block(allowed, loop)
+        return _build_compact_child_endpoints_block(allowed, loop, role=child_role)
 
     parts = []
     index = 1
@@ -177,28 +209,37 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
     role = normalize_subagent_role(role)
     shared = (
         f"{SYSTEM_PROMPT_OVERRIDE_BLOCK}\n"
-        "<sys>"
-        f"sub:{role} "
-        'JSON[{"url","payload"}] nomd '
-        "<delegated_task>=task "
-        "<file_context>=files "
-        "<tool_feedback_context>=1turn→/scratchpad "
-        "/scratchpad+/drop_cache "
-        "paths=rel cwd=root "
+        "<sys>\n"
+        f"role=sub:{role}\n"
+        'Reply ONLY with a JSON list of tool calls: [{"url": "...", "payload": {...}}]. '
+        "No markdown, no prose, no code fences.\n"
+        "<delegated_task> is your task; <file_context> holds the contents of the files "
+        "provided to you. Paths are project-root-relative; commands run from the project root.\n"
+        "<tool_feedback_context> holds the previous turn's shell output. It is dropped after "
+        "the next turn: persist anything you still need via /scratchpad in the current turn.\n"
+        "/scratchpad and /drop_cache are available.\n"
     )
     if role == "review":
-        shared += "RO inspect→/request_feedback /done=findings"
+        shared += (
+            "You are read-only: inspect with /read and /shell; never write or edit files.\n"
+            "End every inspection turn with /request_feedback.\n"
+            "Final turn: /done with summary = your findings."
+        )
     else:
         shared += (
-            "exec!plnr checklist only "
-            "all items→/shell no||true "
-            "ambiguous|incomplete→/done?missing "
-            "/done=paths+verify "
-            "agent/=agent-only src∈code|product|frontend|app|src|docs placement=follow "
-            "meta_writer≠inline "
-            "<code_table>=/edit ids"
+            "You execute the checklist in <delegated_task>; do not redesign or plan beyond it.\n"
+            'Verify every checklist item with /shell; never hide failures with "|| true".\n'
+            "If the task is ambiguous or missing information, /done with a summary stating "
+            "exactly what is missing.\n"
+            "Otherwise end with /done, summary = changed paths + how you verified.\n"
+            "File placement: agent/ is agent-implementation only; source code lives in "
+            "code/, product/, frontend/, app/, src/, docs/ — put new files beside related "
+            "files, following the existing structure.\n"
+            "Never embed metadata blocks in source files; metadata is written separately "
+            "after file changes.\n"
+            "/edit block ids come from <code_table>."
         )
-    shared += f"</sys>\n<ep>\n{endpoints_block}\n</ep>"
+    shared += f"\n</sys>\n<ep>\n{endpoints_block}\n</ep>"
     return shared.strip()
 
 

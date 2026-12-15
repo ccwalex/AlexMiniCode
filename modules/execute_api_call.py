@@ -370,7 +370,12 @@ def execute_api_call(
                     "reason",
                     "write verifier rejected content"
                 )
-            
+
+                # Subagents never invoke the planner-repair LLM: a rejected
+                # write fails immediately and peer repair handles it.
+                if subagent_depth >= 1:
+                    return result
+
                 status = False
             
                 while not status:
