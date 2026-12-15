@@ -246,8 +246,8 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             implement_system, _ = prompt_module.build_prompt_v2("task")
-        self.assertIn("exec!plnr", implement_system)
-        self.assertIn("ambiguous|incomplete", implement_system)
+        self.assertIn("do not redesign or plan beyond it", implement_system)
+        self.assertIn("exactly what is missing", implement_system)
     def test_process_timeout_terminates_child_process_group(self):
         class HangingProcess:
             pid = 4321
@@ -445,8 +445,8 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             implement_prompt, _ = prompt_module.build_prompt_v2("task")
-        self.assertIn("exec!plnr", implement_prompt)
-        self.assertIn("ambiguous|incomplete", implement_prompt)
+        self.assertIn("do not redesign or plan beyond it", implement_prompt)
+        self.assertIn("exactly what is missing", implement_prompt)
         self.assertNotIn("5. /subagent", implement_prompt)
 
     def test_per_job_role_overrides_apply_to_subagent_roles(self):
@@ -941,8 +941,8 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             system_prompt, _ = prompt_module.build_prompt_v2("task")
-        self.assertEqual(system_prompt.count("exec!plnr"), 1)
-        self.assertEqual(system_prompt.count("ambiguous|incomplete"), 1)
+        self.assertEqual(system_prompt.count("do not redesign or plan beyond it"), 1)
+        self.assertEqual(system_prompt.count('never hide failures with "|| true"'), 1)
 
     def test_child_user_prompt_omits_standing_memory(self):
         with patch.dict(
@@ -969,17 +969,224 @@ class SubagentDelegationTests(unittest.TestCase):
             implement_system, _ = prompt_module.build_prompt_v2("task")
 
         for prompt in (review_system, implement_system):
-            self.assertIn("1turn→/scratchpad", prompt)
-            self.assertIn("prefer append", prompt)
-            self.assertIn("/scratchpad first", prompt)
-            self.assertIn("not error handler", prompt)
-            self.assertIn("search<file_context>", prompt)
+            self.assertIn('JSON list of tool calls: [{"url"', prompt)
+            self.assertIn("No markdown, no prose, no code fences", prompt)
+            self.assertIn("dropped after the next turn", prompt)
+            self.assertIn("persist anything you still need via /scratchpad", prompt)
+            self.assertIn("its content only appears in the NEXT prompt", prompt)
+            self.assertIn("Ends the turn", prompt)
+            self.assertIn("Persistent notes that survive turns", prompt)
+            self.assertIn("always before /drop_cache", prompt)
 
-        self.assertIn("insert_before/after", implement_system)
-        self.assertIn("append_inside", implement_system)
-        self.assertIn("meta_writer≠inline", implement_system)
-        self.assertIn("placement=follow", implement_system)
+        self.assertIn("read-only", review_system)
+        self.assertIn("summary = your findings", review_system)
+        self.assertNotIn("/edit", review_system.split("<ep>")[0])
+        self.assertNotIn("changed paths", review_system)
+
+        self.assertIn("def edit(code)", implement_system)
+        self.assertIn("return code", implement_system)
+        self.assertIn("never hide failures", implement_system)
+        self.assertIn("agent-implementation only", implement_system)
+        self.assertIn("beside related files", implement_system)
+        self.assertIn("metadata is written separately", implement_system)
+        self.assertIn("changed paths + how you verified", implement_system)
+        self.assertNotIn("exec!plnr", implement_system)
+        self.assertNotIn("meta_writer≠inline", implement_system)
         self.assertNotIn("meta_writer≠inline", review_system)
+
+    def test_child_shell_doc_lists_forbidden_writes(self):
+        for role in ("review", "implement"):
+            with patch.dict(
+                os.environ,
+                {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": role},
+            ):
+                system_prompt, _ = prompt_module.build_prompt_v2("task")
+            self.assertIn("No file writes", system_prompt)
+            self.assertIn("sed -i", system_prompt)
+            self.assertIn("heredoc", system_prompt)
+
+    def test_child_loop_omits_code_tables_for_review_only(self):
+        import modules.execute_api_plan as plan_module
+
+        captured_contexts = []
+
+        def fake_build_prompt_v2(
+            task,
+            context="",
+            scratchpad_content="",
+            iteration=None,
+            file_context="",
+            module_registry="",
+            execution_notes="",
+        ):
+            captured_contexts.append(file_context)
+            return "system", "user"
+
+        read_calls = {"n": 0}
+
+        def fake_execute_api_plan(calls, run_state=None, read_cache=None, **kwargs):
+            read_calls["n"] += 1
+            if read_calls["n"] == 1:
+                read_cache["a.py"] = "print(1)\n"
+                return {
+                    "success": True,
+                    "status": "request_feedback",
+                    "run_state": run_state,
+                    "read_cache": read_cache,
+                    "results": [
+                        {
+                            "success": True,
+                            "url": "/read",
+                            "payload": {"path": "a.py"},
+                            "output": "print(1)\n",
+                            "error": None,
+                            "done": False,
+                            "request_feedback": True,
+                        }
+                    ],
+                    "failed_call": None,
+                    "failed_result": None,
+                    "feedback": None,
+                    "done": False,
+                    "error": None,
+                }
+            return {
+                "success": True,
+                "status": "done",
+                "run_state": run_state,
+                "read_cache": read_cache,
+                "results": [
+                    {
+                        "success": True,
+                        "url": "/done",
+                        "payload": {"summary": "ok"},
+                        "output": "ok",
+                        "error": None,
+                        "done": True,
+                        "request_feedback": False,
+                    }
+                ],
+                "failed_call": None,
+                "failed_result": None,
+                "feedback": None,
+                "done": True,
+                "error": None,
+            }
+
+        for role, expect_table in (("review", False), ("implement", True)):
+            captured_contexts.clear()
+            read_calls["n"] = 0
+            calls = [
+                {"url": "/read", "payload": {"path": "a.py"}},
+                {"url": "/request_feedback", "payload": {}},
+            ]
+            with patch.dict(
+                os.environ,
+                {
+                    "AGENT_SUBAGENT_DEPTH": "1",
+                    "AGENT_SUBAGENT_ROLE": role,
+                    "AGENT_SUBAGENT_RUN_ID": "subagent_test",
+                },
+            ), patch.object(
+                task_module,
+                "build_prompt_v2",
+                side_effect=fake_build_prompt_v2,
+            ), patch.object(
+                task_module,
+                "_call_planner_llm",
+                side_effect=[json.dumps(calls), json.dumps([{"url": "/done", "payload": {"summary": "ok"}}])],
+            ), patch.object(
+                task_module, "parse_api_plan", side_effect=lambda raw: {
+                    "success": True,
+                    "calls": json.loads(raw),
+                    "error": None,
+                }
+            ), patch.object(
+                task_module, "execute_api_plan", side_effect=fake_execute_api_plan
+            ), patch.object(
+                task_module, "refresh_read_cache", lambda cache: cache
+            ), patch.object(
+                task_module, "append_run", lambda *a, **k: None
+            ), patch.object(
+                opencode_registry,
+                "maybe_preflight_opencode_role_models",
+                lambda: None,
+            ):
+                result = task_module.run_task_v2(
+                    "delegated task",
+                    skip_task_rewrite=True,
+                    max_iterations=4,
+                    max_retries=3,
+                )
+            self.assertTrue(result["success"], result)
+            self.assertEqual(len(captured_contexts), 2)
+            self.assertNotIn("<code_table>", captured_contexts[0])
+            if expect_table:
+                self.assertIn("<code_table>", captured_contexts[1])
+            else:
+                self.assertNotIn("<code_table>", captured_contexts[1])
+
+    def test_implement_child_skips_write_repair_llm_on_rejection(self):
+        repair_calls = []
+
+        def forbidden_repair(*args, **kwargs):
+            repair_calls.append(args)
+            raise AssertionError("subagents must not invoke the write-repair LLM")
+
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
+        ), patch.object(
+            api_module,
+            "verify_write",
+            return_value={"approved": False, "reason": "bad content"},
+        ), patch.object(
+            api_module, "repair_write_step", side_effect=forbidden_repair
+        ):
+            result = api_module.execute_api_call(
+                call={"url": "/write", "payload": {"path": "a.py", "content": "x"}},
+                run_state=api_module.RunState(task="t")
+                if hasattr(api_module, "RunState")
+                else None,
+            )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(repair_calls, [])
+        self.assertIn("bad content", str(result.get("error")))
+
+    def test_parent_write_rejection_still_uses_repair_llm(self):
+        repair_calls = []
+
+        def fake_repair(path, content, reason, modules_override=None):
+            repair_calls.append(path)
+            return {"success": True, "content": "fixed"}
+
+        verify_results = [
+            {"approved": False, "reason": "bad content"},
+            {"approved": True, "content": "fixed", "content_hash": "h"},
+        ]
+
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "0"},
+        ), patch.object(
+            api_module, "verify_write", side_effect=verify_results
+        ), patch.object(
+            api_module, "repair_write_step", side_effect=fake_repair
+        ), patch.object(
+            api_module, "write_file", return_value=(True, "write ok")
+        ), patch.object(
+            api_module, "refresh_after_file_change", return_value={}
+        ), patch.object(
+            api_module, "queue_dependency_cascade", lambda *a, **k: None
+        ):
+            result = api_module.execute_api_call(
+                call={"url": "/write", "payload": {"path": "a.py", "content": "x"}},
+                run_state=None,
+            )
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(repair_calls, ["a.py"])
 
 
 if __name__ == "__main__":
