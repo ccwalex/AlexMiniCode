@@ -956,6 +956,31 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertNotIn("<memory>", child_user)
         self.assertNotIn("<standing_context>", child_user)
 
+    def test_child_prompts_preserve_essential_semantics(self):
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
+        ):
+            review_system, _ = prompt_module.build_prompt_v2("task")
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
+        ):
+            implement_system, _ = prompt_module.build_prompt_v2("task")
+
+        for prompt in (review_system, implement_system):
+            self.assertIn("1turn→/scratchpad", prompt)
+            self.assertIn("prefer append", prompt)
+            self.assertIn("/scratchpad first", prompt)
+            self.assertIn("not error handler", prompt)
+            self.assertIn("search<file_context>", prompt)
+
+        self.assertIn("insert_before/after", implement_system)
+        self.assertIn("append_inside", implement_system)
+        self.assertIn("meta_writer≠inline", implement_system)
+        self.assertIn("placement=follow", implement_system)
+        self.assertNotIn("meta_writer≠inline", review_system)
+
 
 if __name__ == "__main__":
     unittest.main()
