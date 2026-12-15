@@ -877,7 +877,7 @@ if __name__ == "__main__":
         "is_inspection": False,
         "reason": "ok",
     }
-    sys.modules[__name__].run_shell = lambda c, r: (True, "shell output")
+    sys.modules[__name__].run_shell = lambda c, r, force_host=False: (True, "shell output")
     sys.modules[__name__].refresh_after_file_change = lambda p, run_state=None: {"success": True}
     sys.modules[__name__].queue_dependency_cascade = lambda *a, **k: None
     sys.modules[__name__].snapshot_pre_content = lambda *a, **k: ""

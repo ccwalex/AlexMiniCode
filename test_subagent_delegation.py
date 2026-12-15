@@ -415,15 +415,13 @@ class SubagentDelegationTests(unittest.TestCase):
     def test_parent_prompt_describes_subagent_context_isolation(self):
         with patch.dict(os.environ, {"AGENT_SUBAGENT_DEPTH": "0"}):
             parent_prompt, _ = prompt_module.build_prompt_v2("task")
-        self.assertIn("What each subagent receives", parent_prompt)
-        self.assertIn("What subagents do NOT receive", parent_prompt)
-        self.assertIn("review role", parent_prompt)
-        self.assertIn("implement role", parent_prompt)
-        self.assertIn("Subagents are context-isolated", parent_prompt)
-        self.assertIn("Review /subagent is the default for inspection", parent_prompt)
-        self.assertIn("Executor only", parent_prompt)
+        self.assertIn("Subagent gets ONLY task", parent_prompt)
+        self.assertIn("never parent read_cache/scratchpad/shell output", parent_prompt)
+        self.assertIn("role=review:", parent_prompt)
+        self.assertIn("role=implement:", parent_prompt)
+        self.assertIn("default for surveys over parent /read", parent_prompt)
+        self.assertIn("LAST RESORT executor", parent_prompt)
         self.assertIn("closed checklist", parent_prompt)
-        self.assertIn("Spawn implement /subagent sparingly", parent_prompt)
         self.assertIn("zero reasoning", parent_prompt)
         self.assertNotIn("modify less than 3 files", parent_prompt)
 
