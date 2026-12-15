@@ -911,6 +911,12 @@ def _run_task_v2(
                         },
                     )
 
+                    last_debug_turn = ""
+                    if isinstance(debug_result, dict):
+                        last_debug_turn = str(
+                            debug_result.get("last_debug_turn_note") or ""
+                        ).strip()
+
                     execution_notes = _append_bounded(execution_notes, f"""
 <debug_failure>
 {reason}
@@ -920,6 +926,7 @@ def _run_task_v2(
 <remaining_main_plan_calls>
 {json.dumps(compact_calls_for_note(remaining_calls), ensure_ascii=False)}
 </remaining_main_plan_calls>
+{last_debug_turn}
 </debug_failure>
 """)
 
