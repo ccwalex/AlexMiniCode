@@ -219,6 +219,7 @@ def execute_debug_v2(
     final_effort = normalize_effort(effort)
 
     debug_turn_note = ""
+    last_debug_turn_note = ""
     outputs_log = ""
     debug_scratchpad = Scratchpad(name="debug")
     debug_shell_start_index = len(getattr(run_state, "shells", []))
@@ -387,6 +388,8 @@ def execute_debug_v2(
             iteration=i + 1,
             plan=plan,
         )
+        if debug_turn_note.strip():
+            last_debug_turn_note = debug_turn_note
         if status == "completed" and shell_feedback_context_enabled():
             debug_turn_note = (
                 f"{debug_turn_note}\n"
@@ -474,6 +477,7 @@ def execute_debug_v2(
         "read_cache": read_cache,
         "outputs": outputs_log,
         "reason": reason,
+        "last_debug_turn_note": last_debug_turn_note,
     }
 
 if __name__ == "__main__":

@@ -599,7 +599,7 @@ Remember:
 - Do not repeat the same failed_call unchanged.
 - If the failed_call was /edit and failed because of edit_fn syntax or CodeEdit API misuse, repair the edit_fn or switch to /read + /write.
 - If the failed_call was /shell validation, repair the underlying code first; do not weaken, skip, or hide the validation.
-- If the previous debug round failed, use <debug_turn_note> once, then rely on /scratchpad; do not repeat the same failed strategy.
+- If the previous debug round failed, <debug_turn_note> lists executed_calls and remaining_planned_calls for one round only; resume continuity from there, copy durable state to /scratchpad, and do not repeat successful executed_calls.
 - Copy durable findings to /scratchpad; use /drop_cache to shrink <file_context> when files are no longer needed.
 </debug_instructions>
 '''

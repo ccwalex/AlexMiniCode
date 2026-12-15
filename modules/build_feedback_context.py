@@ -240,6 +240,29 @@ def merge_execution_turn_feedback(
     return shell_context, execution_notes
 
 
+def split_debug_plan_by_results(plan, execution_result):
+    """
+    Split a debug API batch into executed, failed-index, and not-yet-run calls.
+
+    Returns (completed_calls, remaining_calls, failed_index).
+    failed_index is -1 when results are empty.
+    """
+    calls = list(plan or [])
+    if not isinstance(execution_result, dict):
+        return [], calls, -1
+    if str(execution_result.get("status") or "") != "failed":
+        return [], calls, -1
+
+    results = execution_result.get("results") or []
+    if not results:
+        return [], calls, -1
+
+    failed_index = len(results) - 1
+    completed = calls[:failed_index]
+    remaining = calls[failed_index + 1 :] if failed_index + 1 < len(calls) else []
+    return completed, remaining, failed_index
+
+
 def format_debug_turn_note(execution_result, iteration=None, *, plan=None):
     """One-round debug feedback: last execution batch only (not accumulated history)."""
     if not isinstance(execution_result, dict):
@@ -260,6 +283,29 @@ def format_debug_turn_note(execution_result, iteration=None, *, plan=None):
         )
 
     if status == "failed":
+        completed, remaining, failed_index = split_debug_plan_by_results(plan, execution_result)
+        if failed_index >= 0:
+            parts.append(f"<failed_plan_index>{failed_index}</failed_plan_index>")
+        if completed:
+            parts.append(
+                "<executed_calls>"
+                + json.dumps(compact_calls_for_note(completed), ensure_ascii=False)
+                + "</executed_calls>"
+            )
+        if remaining:
+            parts.append(
+                "<remaining_planned_calls>"
+                + json.dumps(compact_calls_for_note(remaining), ensure_ascii=False)
+                + "</remaining_planned_calls>"
+            )
+        parts.append(
+            "<continuity_guidance>"
+            "The previous debug batch failed. Do not repeat executed_calls. "
+            "Continue repair from the failed step and remaining_planned_calls in one JSON list. "
+            "Stay in this debug repair (no nested debug pass); persist durable notes via /scratchpad."
+            "</continuity_guidance>"
+        )
+
         failed_call = execution_result.get("failed_call")
         failed_result = execution_result.get("failed_result")
         if isinstance(failed_call, dict):
@@ -523,18 +569,33 @@ if __name__ == "__main__":
     assert "<completed_batch>" in note
     assert "pytest" in note
 
+    partial_plan = [
+        {"url": "/read", "payload": {"path": "a.py"}},
+        {"url": "/edit", "payload": {"path": "a.py", "edit_fn": "def edit(c): return c"}},
+        {"url": "/shell", "payload": {"cmd": "python t.py"}},
+    ]
     debug_note = format_debug_turn_note(
         {
             "status": "failed",
-            "failed_call": {"url": "/shell", "payload": {"cmd": "python t.py"}},
+            "results": [{"success": True}, {"success": False}],
+            "failed_call": {"url": "/edit", "payload": {"path": "a.py"}},
             "failed_result": {"error": "boom"},
         },
         iteration=2,
-        plan=[{"url": "/shell", "payload": {"cmd": "python t.py"}}],
+        plan=partial_plan,
     )
     assert "<debug_turn_note" in debug_note
     assert "boom" in debug_note
+    assert "executed_calls" in debug_note
+    assert "/read" in debug_note
+    assert "remaining_planned_calls" in debug_note
     assert "python t.py" in debug_note
+    assert "continuity_guidance" in debug_note
+    done_completed, done_remaining, done_idx = split_debug_plan_by_results(
+        partial_plan,
+        {"status": "done", "results": [{"success": True}]},
+    )
+    assert done_idx == -1
 
     print(fb)
     print("BUILD_FEEDBACK_CONTEXT SELF TEST PASSED")
