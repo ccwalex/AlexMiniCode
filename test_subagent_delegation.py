@@ -238,7 +238,7 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertTrue(captured["env"].get("AGENT_SUBAGENT_RUN_ID", "").startswith("subagent_"))
         self.assertNotIn("GEN2_JOB_DIR", captured["env"])
         self.assertTrue(captured["start_new_session"])
-        self.assertIn("End with /done", captured["process"].task_text)
+        self.assertIn("/done", captured["process"].task_text)
         self.assertNotIn("You are an executor, not a planner", captured["process"].task_text)
         self.assertNotIn("ambiguous or incomplete", captured["process"].task_text)
         with patch.dict(
@@ -246,8 +246,8 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             implement_system, _ = prompt_module.build_prompt_v2("task")
-        self.assertIn("executor, not a planner", implement_system.lower())
-        self.assertIn("ambiguous or incomplete", implement_system)
+        self.assertIn("exec!plnr", implement_system)
+        self.assertIn("ambiguous|incomplete", implement_system)
     def test_process_timeout_terminates_child_process_group(self):
         class HangingProcess:
             pid = 4321
@@ -405,7 +405,7 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
         ):
             review_prompt, _ = prompt_module.build_prompt_v2("task")
-        endpoints = review_prompt.split("<endpoints>")[1].split("</endpoints>")[0]
+        endpoints = review_prompt.split("<ep>")[1].split("</ep>")[0]
         self.assertIn("1. /read", endpoints)
         self.assertNotIn(". /write", endpoints)
         self.assertNotIn(". /edit", endpoints)
@@ -414,7 +414,7 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertNotIn("/subagent", review_prompt)
         self.assertNotIn("meta_writer", review_prompt)
         self.assertNotIn("parent /read", review_prompt)
-        self.assertIn("Review subagent", review_prompt)
+        self.assertIn("sub:review", review_prompt)
 
     def test_implement_child_prompt_includes_write_edit(self):
         with patch.dict(
@@ -445,8 +445,8 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             implement_prompt, _ = prompt_module.build_prompt_v2("task")
-        self.assertIn("executor, not a planner", implement_prompt)
-        self.assertIn("ambiguous or incomplete", implement_prompt)
+        self.assertIn("exec!plnr", implement_prompt)
+        self.assertIn("ambiguous|incomplete", implement_prompt)
         self.assertNotIn("5. /subagent", implement_prompt)
 
     def test_per_job_role_overrides_apply_to_subagent_roles(self):
@@ -941,14 +941,20 @@ class SubagentDelegationTests(unittest.TestCase):
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
         ):
             system_prompt, _ = prompt_module.build_prompt_v2("task")
-        self.assertEqual(
-            system_prompt.lower().count("executor, not a planner"),
-            1,
-        )
-        self.assertEqual(
-            system_prompt.lower().count("ambiguous or incomplete"),
-            1,
-        )
+        self.assertEqual(system_prompt.count("exec!plnr"), 1)
+        self.assertEqual(system_prompt.count("ambiguous|incomplete"), 1)
+
+    def test_child_user_prompt_omits_standing_memory(self):
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
+        ):
+            _, child_user = prompt_module.build_prompt_v2("delegated body", iteration=2)
+        self.assertIn("<current_task>", child_user)
+        self.assertIn("delegated body", child_user)
+        self.assertNotIn("<principles>", child_user)
+        self.assertNotIn("<memory>", child_user)
+        self.assertNotIn("<standing_context>", child_user)
 
 
 if __name__ == "__main__":

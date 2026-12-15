@@ -339,12 +339,8 @@ def _resolve_subagent_llm_settings(role: str) -> dict:
 def _delegation_rules_for_role(role):
     role = normalize_subagent_role(role)
     if role == "implement":
-        return [
-            "End with /done; summary = paths changed + verification result.",
-        ]
-    return [
-        "End with /done; summary = concise findings for the parent.",
-    ]
+        return ["/done paths+verify"]
+    return ["/done findings"]
 
 
 def _scratchpad_from_child_result(child_result):

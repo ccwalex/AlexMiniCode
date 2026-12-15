@@ -35,18 +35,70 @@ def _include_endpoint(allowed, url):
     return allowed is None or url in allowed
 
 
-def _build_endpoints_block(allowed, subagent_doc, loop="main", child_role=None):
-    """Build numbered endpoint docs; allowed=None means parent planner (all endpoints)."""
+def _build_compact_child_endpoints_block(allowed, loop="main"):
+    """Minimal endpoint docs for subagent workers (token-optimized)."""
     parts = []
     index = 1
 
     if _include_endpoint(allowed, "/read"):
-        if child_role in ("review", "implement"):
-            read_doc = f"""{index}. /read
-Load file into <file_context>. Payload: {{"path":"relative/path"}}
-Only when not already in <file_context>; end inspection-only turns with /request_feedback."""
-        else:
-            read_doc = f"""{index}. /read
+        parts.append(
+            f'{index}. /read\n{{"path"}}→<file_context> if missing; inspect→/request_feedback'
+        )
+        index += 1
+
+    if _include_endpoint(allowed, "/write"):
+        parts.append(f'{index}. /write\n{{"path","content"}} full file only')
+        index += 1
+
+    if _include_endpoint(allowed, "/edit"):
+        parts.append(
+            f'{index}. /edit\n{{"path","edit_fn"}}\n'
+            "edit_fn(code): blocks();get(id);replace_text(id,old,new,all=True); ids from <code_table>"
+        )
+        index += 1
+
+    if _include_endpoint(allowed, "/shell"):
+        docker_fs = docker_llm_shell_rules()
+        docker_fs_lines = f"\n{docker_fs}" if docker_fs else ""
+        parts.append(
+            f'{index}. /shell\n{{"cmd"}} no shell writes; inspect→/request_feedback'
+            f"{docker_fs_lines}"
+        )
+        index += 1
+
+    if _include_endpoint(allowed, "/request_feedback"):
+        parts.append(f"{index}. /request_feedback\n{{}} last on inspect turn")
+        index += 1
+
+    if _include_endpoint(allowed, "/done"):
+        parts.append(f'{index}. /done\n{{"summary"}}')
+        index += 1
+
+    if _include_endpoint(allowed, "/scratchpad"):
+        parts.append(
+            f'{index}. /scratchpad\n{{"action":"read|set|append|clear","content"}} persists'
+        )
+        index += 1
+
+    if _include_endpoint(allowed, "/drop_cache"):
+        parts.append(
+            f'{index}. /drop_cache\n{{"paths"}} after /scratchpad; /read reloads'
+        )
+        index += 1
+
+    return "\n\n".join(parts)
+
+
+def _build_endpoints_block(allowed, subagent_doc, loop="main", child_role=None):
+    """Build numbered endpoint docs; allowed=None means parent planner (all endpoints)."""
+    if child_role in ("review", "implement"):
+        return _build_compact_child_endpoints_block(allowed, loop)
+
+    parts = []
+    index = 1
+
+    if _include_endpoint(allowed, "/read"):
+        read_doc = f"""{index}. /read
 Load file into <file_context>. Payload: {{"path":"relative/path"}}
 Only when not already in <file_context>; never re-read unchanged files; parent /read only for files you will edit or must quote next; survey/trace/compare via trailing review /subagent; end inspection-only turns with /request_feedback."""
         parts.append(read_doc)
@@ -117,68 +169,30 @@ Reusable lessons only. Payload: {{"issue":"problem","solution":"fix","check":"pa
 
 def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
     role = normalize_subagent_role(role)
-    drop_cache_line = (
-        "Persist findings to /scratchpad, then /drop_cache files you no longer need — "
-        "dropped paths leave <file_context> next turn but stay re-readable via /read."
+    shared = (
+        f"{SYSTEM_PROMPT_OVERRIDE_BLOCK}\n"
+        "<sys>"
+        f"sub:{role} "
+        'JSON[{"url","payload"}] nomd '
+        "<delegated_task>=task "
+        "<file_context>=files "
+        "<tool_feedback_context>=shell1t "
+        "/scratchpad+/drop_cache "
+        "paths=rel cwd=root "
     )
     if role == "review":
-        return f"""
-{SYSTEM_PROMPT_OVERRIDE_BLOCK}
-
-<system>
-Review subagent: inspect the given files and return findings. Read-only.
-Return ONLY valid JSON: a list of {{"url":...,"payload":...}}; no markdown/fences/wrapper.
-Files arrive in <file_context>; end inspection turns with /request_feedback.
-</system>
-
-<endpoints>
-{endpoints_block}
-</endpoints>
-
-<codebase_rules>
-Paths project-root-relative; project root cwd for /shell.
-</codebase_rules>
-
-<context_rules>
-<delegated_task> authoritative; <file_context> = the files given; <tool_feedback_context>=latest shell output, dropped next round — persist findings via /scratchpad.
-{drop_cache_line}
-</context_rules>
-""".strip()
-
-    executor_rules = """
-<output_style_rules>
-- You are a delegated implement subagent: an executor, not a planner.
-- Apply the closed checklist in <delegated_task>; do not reopen architecture, expand scope, or invent requirements.
-- If the brief is ambiguous or incomplete, end with /done summarizing what is missing; do not guess.
-- Be concise. /done summaries should list paths changed and verify result only.
-- Omit preamble, recap, and decorative formatting unless the task requires it.
-</output_style_rules>
-"""
-    return f"""
-{SYSTEM_PROMPT_OVERRIDE_BLOCK}
-
-<system>
-Implement subagent: apply the closed checklist in <delegated_task>. Executor, not planner.
-Return ONLY valid JSON: a list of {{"url":...,"payload":...}}; no markdown/fences/wrapper.
-Apply every checklist item, then validate with /shell. Never hide a failure with || true.
-</system>
-
-<endpoints>
-{endpoints_block}
-</endpoints>
-
-<codebase_rules>
-Paths project-root-relative; follow existing file placement; metadata is written by meta_writer — never embed metadata dicts in source.
-</codebase_rules>
-
-<context_rules>
-<delegated_task> authoritative; <file_context> = files provided; <tool_feedback_context> = latest shell output, dropped next round — persist findings via /scratchpad.
-<file_context> is authoritative file state; <code_table> ids target /edit blocks.
-{drop_cache_line}
-</context_rules>
-
-{executor_rules.strip()}
-""".strip()
+        shared += "RO inspect→/request_feedback /done=findings"
+    else:
+        shared += (
+            "exec!plnr checklist only "
+            "all items→/shell no||true "
+            "ambiguous|incomplete→/done?missing "
+            "/done=paths+verify "
+            "meta≠src "
+            "<code_table>=/edit ids"
+        )
+    shared += f"</sys>\n<ep>\n{endpoints_block}\n</ep>"
+    return shared.strip()
 
 
 def build_prompt_v2(
@@ -272,26 +286,27 @@ Satisfy every explicit part of <current_task>; create/modify+run/validate needs 
 
     user_parts = []
 
-    user_parts.append("<standing_context>")
+    if subagent_depth < 1:
+        user_parts.append("<standing_context>")
 
-    user_parts.append("<principles>")
-    user_parts.append(principles)
-    user_parts.append("</principles>")
+        user_parts.append("<principles>")
+        user_parts.append(principles)
+        user_parts.append("</principles>")
 
-    user_parts.append(
-        "<standing_context_note>\n"
-        "Principles provide background only.\n"
-        "The current_task block is the primary instruction and has priority over standing context.\n"
-        "</standing_context_note>"
-    )
+        user_parts.append(
+            "<standing_context_note>\n"
+            "Principles provide background only.\n"
+            "The current_task block is the primary instruction and has priority over standing context.\n"
+            "</standing_context_note>"
+        )
 
-    user_parts.append("</standing_context>")
+        user_parts.append("</standing_context>")
 
-    user_parts.append("<previous_problems>")
-    user_parts.append("<memory>")
-    user_parts.append(memory)
-    user_parts.append("</memory>")
-    user_parts.append("</previous_problems>")
+        user_parts.append("<previous_problems>")
+        user_parts.append("<memory>")
+        user_parts.append(memory)
+        user_parts.append("</memory>")
+        user_parts.append("</previous_problems>")
 
     scratchpad_block = render_scratchpad_block(
         scratchpad_content,
