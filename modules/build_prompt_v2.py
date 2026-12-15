@@ -320,7 +320,7 @@ Skip files covered by metadata/task; prefer trailing review /subagent over paren
 </endpoints>
 
 <codebase_rules>
-Paths project-root-relative. agent/ = agent implementation; modify only if the task targets the agent. Source lives in code/, product/, frontend/, app/, src/, docs/ etc.: follow existing structure, new files beside related files, never assume code/. code/modules/ imports directly (from xxx import xxx); outside scripts may use from modules.xxx import xxx when code dir on sys.path. Metadata handled by meta_writer after file changes — never embed metadata dicts in source. Commands run from project root.
+Paths project-root-relative. agent/ = agent implementation; modify only if the task targets the agent. Source lives in code/, product/, frontend/, app/, src/, docs/ etc.: follow existing structure, new files beside related files, never assume code/. code/modules/ imports directly (from xxx import xxx); outside scripts may use from modules.xxx import xxx when code dir on sys.path. Metadata handled by meta_writer after file changes — never embed metadata dicts in source. Commands run from project root. Do not write one-off scripts that serve a single use only; run commands directly with /shell instead.
 </codebase_rules>
 
 <context_rules>
