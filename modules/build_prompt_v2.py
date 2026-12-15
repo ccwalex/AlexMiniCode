@@ -118,9 +118,10 @@ def _build_compact_child_endpoints_block(allowed, loop="main", role=None):
     if _include_endpoint(allowed, "/drop_cache"):
         parts.append(
             f'{index}. /drop_cache\n'
-            '{"paths"} Remove paths from <file_context> next turn; files stay on disk and '
-            "/read reloads them. Save needed findings to /scratchpad first; keep paths you "
-            "still need this turn. Does not end the turn (unlike /request_feedback)."
+            '{"paths":["a.py"]} List of path strings. Remove them from <file_context> next '
+            "turn; files stay on disk and /read reloads them. Save needed findings to "
+            "/scratchpad first; keep paths you still need this turn. "
+            "Does not end the turn (unlike /request_feedback)."
         )
         index += 1
 

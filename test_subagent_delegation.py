@@ -977,6 +977,7 @@ class SubagentDelegationTests(unittest.TestCase):
             self.assertIn("Ends the turn", prompt)
             self.assertIn("Persistent notes that survive turns", prompt)
             self.assertIn("always before /drop_cache", prompt)
+            self.assertIn('{"paths":["a.py"]}', prompt)
 
         self.assertIn("read-only", review_system)
         self.assertIn("summary = your findings", review_system)
