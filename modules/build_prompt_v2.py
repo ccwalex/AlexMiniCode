@@ -42,7 +42,8 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
 
     if _include_endpoint(allowed, "/read"):
         parts.append(
-            f'{index}. /read\n{{"path"}}→<file_context> if missing; inspect→/request_feedback'
+            f'{index}. /read\n{{"path"}} search<file_context> first; load if missing; '
+            "no re-read unchanged; inspect→/request_feedback"
         )
         index += 1
 
@@ -53,7 +54,8 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
     if _include_endpoint(allowed, "/edit"):
         parts.append(
             f'{index}. /edit\n{{"path","edit_fn"}}\n'
-            "edit_fn(code): blocks();get(id);replace_text(id,old,new,all=True); ids from <code_table>"
+            "edit_fn(code): blocks();get(id);replace(id);replace_text(id,old,new,all=True);"
+            "insert_before/after(id,t);append_inside(id,t);delete(id); ids=<code_table>"
         )
         index += 1
 
@@ -67,7 +69,9 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
         index += 1
 
     if _include_endpoint(allowed, "/request_feedback"):
-        parts.append(f"{index}. /request_feedback\n{{}} last on inspect turn")
+        parts.append(
+            f"{index}. /request_feedback\n{{}} last on inspect turn; not error handler"
+        )
         index += 1
 
     if _include_endpoint(allowed, "/done"):
@@ -76,13 +80,15 @@ def _build_compact_child_endpoints_block(allowed, loop="main"):
 
     if _include_endpoint(allowed, "/scratchpad"):
         parts.append(
-            f'{index}. /scratchpad\n{{"action":"read|set|append|clear","content"}} persists'
+            f'{index}. /scratchpad\n{{"action":"read|set|append|clear","content"}} '
+            "every turn; prefer append; persists"
         )
         index += 1
 
     if _include_endpoint(allowed, "/drop_cache"):
         parts.append(
-            f'{index}. /drop_cache\n{{"paths"}} after /scratchpad; /read reloads'
+            f'{index}. /drop_cache\n{{"paths"}} /scratchpad first; keep paths needed this turn; '
+            "/read reloads; no /request_feedback"
         )
         index += 1
 
@@ -176,7 +182,7 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
         'JSON[{"url","payload"}] nomd '
         "<delegated_task>=task "
         "<file_context>=files "
-        "<tool_feedback_context>=shell1t "
+        "<tool_feedback_context>=1turn→/scratchpad "
         "/scratchpad+/drop_cache "
         "paths=rel cwd=root "
     )
@@ -188,7 +194,8 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
             "all items→/shell no||true "
             "ambiguous|incomplete→/done?missing "
             "/done=paths+verify "
-            "meta≠src "
+            "agent/=agent-only src∈code|product|frontend|app|src|docs placement=follow "
+            "meta_writer≠inline "
             "<code_table>=/edit ids"
         )
     shared += f"</sys>\n<ep>\n{endpoints_block}\n</ep>"
