@@ -193,10 +193,22 @@ def _calls_consumed_by_execution(calls, execution_result):
     return min(len(results), len(calls or []))
 
 
+def _subagent_depth():
+    try:
+        return max(0, int(os.environ.get("AGENT_SUBAGENT_DEPTH", "0") or 0))
+    except Exception:
+        return 0
+
+
 def _planner_session_id(iteration=None, memory_inspection=False):
     if memory_inspection:
         it = iteration if iteration is not None else 0
         return session_for("planner", "memory-inspection", f"iter-{it}")
+    if _subagent_depth() >= 1:
+        role = str(os.environ.get("AGENT_SUBAGENT_ROLE") or "review").strip().lower()
+        run_id = str(os.environ.get("AGENT_SUBAGENT_RUN_ID") or "").strip()
+        if run_id:
+            return session_for("subagent", role, run_id)
     return session_for("planner")
 
 
@@ -276,7 +288,7 @@ def _call_planner_llm(
             source=llm_source,
             cursor_params=cursor_params,
             timeout=None,
-            session_id=session_for("planner"),
+            session_id=_planner_session_id(iteration, memory_inspection),
         )
     
 
@@ -381,11 +393,12 @@ def _run_task_v2(
     print(f"max_feedback_loops={max_feedback_loops}")
     print(f"max_retries={max_retries}")
 
-    ensure_memory_files()
+    if _subagent_depth() < 1:
+        ensure_memory_files()
 
-    from opencode_registry import maybe_preflight_opencode_role_models
+        from opencode_registry import maybe_preflight_opencode_role_models
 
-    maybe_preflight_opencode_role_models()
+        maybe_preflight_opencode_role_models()
 
     run_state = RunState(task=task)
     read_cache = {}
@@ -669,6 +682,7 @@ def _run_task_v2(
             shell_context=shell_context,
             execution_notes=execution_notes,
         )
+        run_state.scratchpad_snapshot = main_scratchpad.read()
 
         if status == "request_feedback":
             feedback_loops += 1

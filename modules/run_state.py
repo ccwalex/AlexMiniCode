@@ -39,6 +39,7 @@ class RunState:
         self.errors = []
         self.completed = False
         self.success = None
+        self.scratchpad_snapshot = ""
 
     def add_call(self, call, status="", output=None):
         record = {
@@ -179,7 +180,8 @@ class RunState:
             "metadata_refreshes": self.metadata_refreshes,
             "errors": self.errors,
             "completed": self.completed,
-            "success": self.success
+            "success": self.success,
+            "scratchpad_snapshot": str(getattr(self, "scratchpad_snapshot", "") or ""),
         }
 
     def compact_summary(self, max_chars=4000):

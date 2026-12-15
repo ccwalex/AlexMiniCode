@@ -1,3 +1,4 @@
+import html
 import json
 import os
 
@@ -156,6 +157,30 @@ def shell_feedback_from_execution_result(execution_result, run_state=None):
     return ""
 
 
+def _compact_subagent_feedback_element(safe_result):
+    role = str(safe_result.get("role") or "review").strip() or "review"
+    ok = "true" if safe_result.get("success") else "false"
+    attrs = [
+        f'role="{html.escape(role, quote=True)}"',
+        f'ok="{ok}"',
+    ]
+    status = str(safe_result.get("status") or "").strip()
+    if not safe_result.get("success") and status:
+        attrs.append(f'status="{html.escape(status, quote=True)}"')
+    artifacts = [
+        str(path)[:300] for path in list(safe_result.get("artifacts") or [])[:20]
+    ]
+    if artifacts:
+        joined = ",".join(artifacts)
+        attrs.append(f'artifacts="{html.escape(joined, quote=True)}"')
+    summary = html.escape(str(safe_result.get("summary") or ""))
+    error = str(safe_result.get("error") or "").strip()
+    body = summary
+    if not safe_result.get("success") and error:
+        body = f"{summary}\n{html.escape(error)}" if summary else html.escape(error)
+    return f"<subagent {' '.join(attrs)}>{body}</subagent>"
+
+
 def subagent_feedback_from_execution_result(execution_result, max_chars=5000):
     """Return bounded subagent deliverables from an execution batch."""
     blocks = []
@@ -178,17 +203,19 @@ def subagent_feedback_from_execution_result(execution_result, max_chars=5000):
             "run_id": str(subagent_result.get("run_id") or ""),
             "error": str(subagent_result.get("error") or "")[:1000],
         }
-        encoded = json.dumps(safe_result, ensure_ascii=False)
-        if len(encoded) > max_chars:
-            overflow = len(encoded) - max_chars
+        element = _compact_subagent_feedback_element(safe_result)
+        if len(element) > max_chars:
+            overflow = len(element) - max_chars
             keep = max(0, len(safe_result["summary"]) - overflow - 100)
             safe_result["summary"] = safe_result["summary"][:keep] + "\n[TRUNCATED]"
-            encoded = json.dumps(safe_result, ensure_ascii=False)
-        if len(encoded) > max_chars:
+            element = _compact_subagent_feedback_element(safe_result)
+        if len(element) > max_chars:
             safe_result["artifacts"] = []
             safe_result["error"] = safe_result["error"][:200]
-            encoded = json.dumps(safe_result, ensure_ascii=False)
-        blocks.append(f"<subagent_result>{encoded}</subagent_result>")
+            element = _compact_subagent_feedback_element(safe_result)
+        if len(element) > max_chars:
+            element = element[: max_chars - 12] + "\n[TRUNCATED]"
+        blocks.append(element)
     return "\n".join(blocks)
 
 

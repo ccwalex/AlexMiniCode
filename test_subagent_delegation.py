@@ -14,6 +14,7 @@ for path in (str(ROOT), str(MODULES)):
 
 import modules.build_prompt_v2 as prompt_module
 import modules.execute_api_call as api_module
+import opencode_registry
 import modules.run_task_v2 as task_module
 import modules.subagent_runner as runner
 from modules.model_config import get_role_config, job_llm_config_scope, role_override_scope
@@ -167,7 +168,7 @@ class SubagentDelegationTests(unittest.TestCase):
             ]
         }
         feedback = subagent_feedback_from_execution_result(execution, max_chars=1200)
-        self.assertIn("<subagent_result>", feedback)
+        self.assertIn('<subagent role="review"', feedback)
         self.assertIn("[TRUNCATED]", feedback)
         self.assertNotIn("run_state", feedback)
         self.assertNotIn("read_cache", feedback)
@@ -234,10 +235,19 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertNotIn("read_cache", result)
         self.assertEqual(captured["env"]["AGENT_SUBAGENT_DEPTH"], "1")
         self.assertEqual(captured["env"]["AGENT_SUBAGENT_ROLE"], "implement")
+        self.assertTrue(captured["env"].get("AGENT_SUBAGENT_RUN_ID", "").startswith("subagent_"))
         self.assertNotIn("GEN2_JOB_DIR", captured["env"])
         self.assertTrue(captured["start_new_session"])
-        self.assertIn("You are an executor, not a planner", captured["process"].task_text)
-        self.assertIn("ambiguous or incomplete", captured["process"].task_text)
+        self.assertIn("End with /done", captured["process"].task_text)
+        self.assertNotIn("You are an executor, not a planner", captured["process"].task_text)
+        self.assertNotIn("ambiguous or incomplete", captured["process"].task_text)
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
+        ):
+            implement_system, _ = prompt_module.build_prompt_v2("task")
+        self.assertIn("executor, not a planner", implement_system.lower())
+        self.assertIn("ambiguous or incomplete", implement_system)
     def test_process_timeout_terminates_child_process_group(self):
         class HangingProcess:
             pid = 4321
@@ -401,6 +411,10 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertNotIn(". /edit", endpoints)
         self.assertNotIn("/write_llm_memory", endpoints)
         self.assertNotIn("/conflict", endpoints)
+        self.assertNotIn("/subagent", review_prompt)
+        self.assertNotIn("meta_writer", review_prompt)
+        self.assertNotIn("parent /read", review_prompt)
+        self.assertIn("Review subagent", review_prompt)
 
     def test_implement_child_prompt_includes_write_edit(self):
         with patch.dict(
@@ -649,6 +663,8 @@ class SubagentDelegationTests(unittest.TestCase):
             task_module,
             "rewrite_task",
             return_value={"success": True, "rewritten_task": "task"},
+        ), patch.object(task_module, "ensure_memory_files"), patch.object(
+            opencode_registry, "maybe_preflight_opencode_role_models", return_value=None
         ), patch.object(task_module, "build_prompt_v2", side_effect=fake_build), patch.object(
             task_module, "_call_planner_llm", return_value=[]
         ), patch.object(
@@ -819,7 +835,7 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertEqual([item["url"] for item in result["results"]], ["/read", "/subagent"])
         parallel.assert_called_once()
         feedback = subagent_feedback_from_execution_result(result)
-        self.assertIn("<subagent_result>", feedback)
+        self.assertIn("<subagent ", feedback)
         self.assertIn("reviewed", feedback)
 
     def test_execute_plan_continues_through_write_when_subagent_remains(self):
@@ -854,6 +870,85 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual(result["status"], "request_feedback")
         self.assertEqual(seen, ["/read", "/write"])
+
+    def test_review_file_context_omits_code_table(self):
+        with patch.object(runner, "read_file", return_value=(True, "print(1)\n")):
+            rendered, _ = runner._load_file_context(["a.py"], role="review")
+        self.assertIn("<file_context>", rendered)
+        self.assertNotIn("<code_table>", rendered)
+
+    def test_implement_file_context_includes_code_table(self):
+        with patch.object(runner, "read_file", return_value=(True, "print(1)\n")):
+            rendered, _ = runner._load_file_context(["a.py"], role="implement")
+        self.assertIn("<code_table>", rendered)
+
+    def test_scratchpad_reaches_repair_task_not_parent_result(self):
+        fail = {
+            "success": False,
+            "role": "review",
+            "status": "failed",
+            "summary": "failed",
+            "artifacts": [],
+            "error": "x",
+            "_child_scratchpad": "prior finding line",
+        }
+        success = {
+            "success": True,
+            "role": "review",
+            "status": "done",
+            "summary": "ok",
+            "artifacts": [],
+        }
+        calls = []
+
+        def fake_run_process(task, role, files, timeout_seconds):
+            calls.append(task)
+            return dict(fail if len(calls) == 1 else success)
+
+        with patch.object(runner, "_run_process", side_effect=fake_run_process):
+            result = runner.run_subagent("Review", role="review")
+        self.assertTrue(result["success"])
+        self.assertIn("<prior_subagent_scratchpad>", calls[1])
+        self.assertIn("prior finding line", calls[1])
+        self.assertNotIn("_child_scratchpad", result)
+
+    def test_subagent_child_planner_session_id_differs_from_parent(self):
+        import modules.run_task_v2 as task_module
+
+        job_id = "job-peer-test"
+        with task_module.opencode_job_scope(job_id):
+            os.environ.pop("AGENT_SUBAGENT_DEPTH", None)
+            os.environ.pop("AGENT_SUBAGENT_ROLE", None)
+            os.environ.pop("AGENT_SUBAGENT_RUN_ID", None)
+            parent = task_module._planner_session_id()
+            with patch.dict(
+                os.environ,
+                {
+                    "AGENT_SUBAGENT_DEPTH": "1",
+                    "AGENT_SUBAGENT_ROLE": "review",
+                    "AGENT_SUBAGENT_RUN_ID": "subagent_abc",
+                },
+            ):
+                child = task_module._planner_session_id()
+        self.assertIn("planner", parent)
+        self.assertIn("subagent", child)
+        self.assertIn("subagent_abc", child)
+        self.assertNotEqual(parent, child)
+
+    def test_implement_executor_rules_appear_once_in_system_prompt(self):
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "implement"},
+        ):
+            system_prompt, _ = prompt_module.build_prompt_v2("task")
+        self.assertEqual(
+            system_prompt.lower().count("executor, not a planner"),
+            1,
+        )
+        self.assertEqual(
+            system_prompt.lower().count("ambiguous or incomplete"),
+            1,
+        )
 
 
 if __name__ == "__main__":

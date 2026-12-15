@@ -122,7 +122,7 @@ def format_planning_subagent_results(results) -> str:
     body = subagent_feedback_from_execution_result(execution_result)
     if not body.strip():
         encoded = json.dumps(results or [], ensure_ascii=False)
-        body = f"<subagent_result>{encoded}</subagent_result>"
+        body = f"<subagent ok=\"false\">{encoded}</subagent>"
     return f"<tool_results>\n{TOOL_RESULT_NUDGE}\n{body}\n</tool_results>"
 
 
