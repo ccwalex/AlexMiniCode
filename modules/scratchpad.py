@@ -202,50 +202,14 @@ def get_scratchpad_endpoint_doc(loop: str = "main") -> str:
     is_debug = loop == "debug"
 
     if is_debug:
-        description = """
-The scratchpad is task-local storage for a live working plan across turns.
-
-Use it to preserve:
-- failure hypotheses
-- attempted fixes
-- validation notes
-- commands/results worth remembering across iterations
-Always try to write to the scratchpad every turn and in a way that is self-contained and self-explanatory.
-""".strip()
+        description = "Debug scratchpad: task-local RAM for this repair's live working plan — hypotheses, attempted fixes, validation notes, key results; write every turn."
     else:
-        description = """
-The scratchpad is task-local storage for a live working plan across turns.
-
-Use it to preserve:
-- intermediate conclusions and decisions
-- next steps
-- file/path findings
-- constraints discovered during the task
-- open questions still unresolved
-Executions can be staged by writing in scratchpad.
-Do NOT copy <current_task> or restate the user request into the scratchpad.
-Prefer short structured bullets (e.g. Done / Next / Constraints) when helpful.
-
-Always try to write to the scratchpad every turn and in a way that is self-contained and self-explanatory.
-""".strip()
-
+        description = "The task-local RAM scratchpad is your live working plan across turns: conclusions, next steps, paths, constraints, open questions. Write every turn, self-contained; never copy <current_task>."
     index = 8 if is_debug else 9
     return f"""
 {index}. /scratchpad
-
 {description}
-
-Payload:
-{{
-  "action": "read|set|append|clear",
-  "content": "text required for set/append"
-}}
-
-Rules:
-- Use read to inspect current scratchpad content.
-- Prefer append to add new findings; use set only when intentionally rewriting the whole working plan.
-- Use clear to empty the scratchpad.
-- Scratchpad content is injected back into later planner turns.
+Payload: {{"action":"read|set|append|clear","content":"text for set/append"}}. Prefer append; set rewrites; clear empties; re-injected in later turns.
 """.strip()
 
 

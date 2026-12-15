@@ -622,8 +622,9 @@ class DockerLlmPromptRulesTests(unittest.TestCase):
         from build_prompt_v2 import build_prompt_v2
 
         system, _ = build_prompt_v2("demo task")
-        self.assertIn("<docker_shell_rules>", system)
+        # Docker rules are injected inline into the /shell endpoint doc.
         self.assertIn("Do not explore outside the project directory", system)
+        self.assertIn("Mapped workspace: host `/host/proj` <-> container `/workspace`", system)
 
     def test_fallback_host_without_map_skips_rules(self):
         os.environ[de.ENV_SHELL_MODE] = "docker"

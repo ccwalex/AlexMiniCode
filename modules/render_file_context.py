@@ -91,22 +91,7 @@ def get_drop_cache_endpoint_doc(loop: str = "main") -> str:
     index = 9 if loop == "debug" else 10
     return f"""
 {index}. /drop_cache
-
-Remove specific files from <file_context> when they are no longer needed for later turns.
-
-Payload:
-{{
-  "paths": ["relative/path.py", "other/path.ts"]
-}}
-
-Rules:
-- Drop files that are large, already inspected, and not needed for remaining work.
-- If you still need findings later, copy them to /scratchpad first.
-- Do not drop a file you still need to /edit or inspect this turn unless a later /write or /read will restore it.
-- Dropped files disappear from <file_context> on the next planner turn.
-- Dropped files can be re-read later with /read.
-- Does not delete files on disk; it only removes cached prompt context.
-- Does not trigger /request_feedback by itself.
+Remove paths from <file_context>. Payload: {{"paths":["a.py"]}}. Cache-only: files stay on disk, gone from <file_context> next turn, re-readable via /read. Save findings to /scratchpad first; don't drop files needed this turn; doesn't trigger /request_feedback.
 """.strip()
 
 

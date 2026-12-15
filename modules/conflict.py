@@ -157,24 +157,7 @@ def get_conflict_endpoint_doc(loop: str = "main") -> str:
     index = 10 if loop == "debug" else 11
     return f"""
 {index}. /conflict
-
-Use /conflict when the task cannot proceed because of ambiguity, conflicting
-requirements, missing information that cannot be inferred, or an unresolvable
-error that should not be handled by debug repair.
-
-Calling /conflict terminates the current loop immediately and marks the task as
-failed. The conflict description is appended to agent_memory/decision.json.
-
-Payload:
-{{
-  "conflict": "describe ambiguity, conflicting requirements, or unresolvable errors"
-}}
-
-Rules:
-- Use only when the task cannot be completed without external clarification or resolution.
-- /conflict must be the final call in the planner turn.
-- Calling /conflict terminates the loop immediately and marks the task as failed.
-- The payload is appended to agent_memory/decision.json with date and task metadata.
+Fail the task when it cannot proceed (ambiguity, conflicting requirements, missing info, unresolvable error). Payload: {{"conflict":"description"}}; final call only; recorded in agent_memory/decision.json.
 """.strip()
 
 
