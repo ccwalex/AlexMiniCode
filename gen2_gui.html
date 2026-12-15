@@ -120,7 +120,7 @@ button:disabled{opacity:.55;cursor:wait}
 </div>
 <div id="jobDockerHint" class="small muted"></div>
 <label class="small"><input type="checkbox" id="jobDockerFallbackHost"> Fallback to host if project path cannot be mapped to docker (raw <code>docker exec</code>/<code>run</code> in commands is always rejected)</label>
-<label class="small"><input type="checkbox" id="shellFeedbackContext" checked> Shell/notes feedback context (accumulate shell output and batch notes in planner prompts; disable to rely on scratchpad/file_context)</label>
+<label class="small"><input type="checkbox" id="shellFeedbackContext" checked> Shell/notes feedback context (append latest shell output and batch notes to the next planner prompt only, dropped at the round after — persist findings via scratchpad; disable to rely on scratchpad/file_context)</label>
 <label>Shell instructions</label>
 <textarea id="shellPrompt" rows="4">Allow creating and editing project files.
 Allow running Python scripts.

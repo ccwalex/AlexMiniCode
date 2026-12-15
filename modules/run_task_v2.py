@@ -613,6 +613,18 @@ def _run_task_v2(
             retries += 1
             continue
 
+        # One-round feedback turnover: this prompt's shell outputs and action
+        # notes have now been consumed by the planner, which can persist them
+        # via /scratchpad in the plan it just returned. Drop them here so only
+        # feedback produced by this round's execution reaches the next prompt.
+        if shell_context or execution_notes:
+            print(
+                "[Gen2 Feedback Turnover] planner consumed prior shell/notes context; "
+                "dropping it for the next round"
+            )
+        shell_context = ""
+        execution_notes = ""
+
         calls = parsed.get("calls", [])
 
         print("\n[Gen2 API Calls]")
