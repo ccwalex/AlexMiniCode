@@ -121,12 +121,32 @@ def _respect_primary_source(extra: dict, call_kwargs: dict) -> dict:
     return pinned
 
 
+def _messages_with_retry_note(messages, error_text: str):
+    err = str(error_text or "invalid structured output").strip() or "invalid structured output"
+    note = (
+        "<structured_retry_note>\n"
+        f"Previous response was not a valid API-call JSON list ({err}).\n"
+        "Return ONLY a raw JSON list of calls. No markdown, no code fences, no wrapper object.\n"
+        "</structured_retry_note>"
+    )
+    copied = [dict(m) for m in messages]
+    for idx in range(len(copied) - 1, -1, -1):
+        if copied[idx].get("role") == "user":
+            prior = str(copied[idx].get("content") or "")
+            copied[idx]["content"] = f"{prior}\n\n{note}".strip()
+            break
+    else:
+        copied.append({"role": "user", "content": note})
+    return copied
+
+
 def call_llm_role_with_parse_retry(
     role: str,
     messages: list[dict[str, str]],
     is_valid,
     parse_fallback_kind: str,
     llm_call=None,
+    failure_note_builder=None,
     **call_kwargs,
 ):
     """
@@ -139,14 +159,22 @@ def call_llm_role_with_parse_retry(
     if llm_call is None:
         from call_llm import call_llm_role as llm_call
 
-    def _attempt(extra=None):
+    def _retry_error(_raw):
+        if callable(failure_note_builder):
+            try:
+                return str(failure_note_builder(_raw) or "").strip()
+            except Exception:
+                pass
+        return "invalid structured output"
+
+    def _attempt(msg_list, extra=None):
         kwargs = dict(call_kwargs)
         if extra:
             kwargs.update(extra)
-        return llm_call(role=role, messages=messages, **kwargs)
+        return llm_call(role=role, messages=msg_list, **kwargs)
 
     # Quiet on success: only log when structured output is missing.
-    raw = _attempt()
+    raw = _attempt(messages)
     if is_valid(raw):
         return raw
 
@@ -154,7 +182,8 @@ def call_llm_role_with_parse_retry(
         f"[Structured Retry] {role}: missing structured output "
         f"(expected API list or verifier JSON); repeating same model once"
     )
-    raw = _attempt()
+    retry_messages = _messages_with_retry_note(messages, _retry_error(raw))
+    raw = _attempt(retry_messages)
     if is_valid(raw):
         print(f"[Structured Retry] {role}: repeat succeeded")
         return raw
@@ -169,7 +198,8 @@ def call_llm_role_with_parse_retry(
 
     label = f"{extra.get('source')}:{extra.get('model')}"
     print(f"[Structured Retry] {role}: repeat still bad; routing to parse fallback {label}")
-    raw = _attempt(extra)
+    fallback_messages = _messages_with_retry_note(messages, _retry_error(raw))
+    raw = _attempt(fallback_messages, extra)
     if is_valid(raw):
         print(f"[Structured Retry] {role}: parse fallback {label} succeeded")
     else:
@@ -198,6 +228,28 @@ if __name__ == "__main__":
     )
     assert result[0]["url"] == "/done"
     assert calls["n"] == 2
+
+    retry_note_calls = {"n": 0, "last_messages": None}
+
+    def fake_llm_with_messages(**kwargs):
+        retry_note_calls["n"] += 1
+        retry_note_calls["last_messages"] = kwargs.get("messages")
+        if retry_note_calls["n"] < 2:
+            return "not a list"
+        return [{"url": "/done", "payload": {"summary": "ok"}}]
+
+    retry_note_calls["n"] = 0
+    call_llm_role_with_parse_retry(
+        role="main_planner",
+        messages=[{"role": "user", "content": "base"}],
+        is_valid=fake_valid,
+        parse_fallback_kind="execution",
+        failure_note_builder=lambda _r: "bad json",
+        llm_call=lambda **kwargs: fake_llm_with_messages(**kwargs),
+    )
+    assert "<structured_retry_note>" in str(
+        retry_note_calls["last_messages"][-1].get("content", "")
+    )
 
     fallback_calls = {"n": 0, "models": []}
 

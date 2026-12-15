@@ -1,4 +1,5 @@
 import json
+import os
 
 from generate_trace import generate_trace
 from infer_code_type import infer_code_type
@@ -20,6 +21,39 @@ MODULE_METADATA = {
         }
     ]
 }
+
+def shell_feedback_context_enabled():
+    raw = str(os.environ.get("GEN2_SHELL_FEEDBACK_CONTEXT", "on") or "on").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def compact_calls_for_note(calls):
+    """Shallow-copy API calls eliding large write/edit payloads (content lives in file_context)."""
+    if not calls:
+        return []
+    out = []
+    for call in calls:
+        if not isinstance(call, dict):
+            out.append(call)
+            continue
+        url = str(call.get("url") or "")
+        payload = call.get("payload")
+        if not isinstance(payload, dict):
+            out.append(dict(call))
+            continue
+        pl = dict(payload)
+        if url == "/write" and "content" in pl:
+            pl["content"] = "(content in <file_context>)"
+        if url == "/edit":
+            if "edit_fn" in pl:
+                pl["edit_fn"] = "(edit applied; result in <file_context>)"
+            if "edit_fns" in pl:
+                pl["edit_fns"] = "(edit applied; result in <file_context>)"
+        row = dict(call)
+        row["payload"] = pl
+        out.append(row)
+    return out
+
 
 def truncate_text(text, max_chars, tail=False):
     if not isinstance(text, str):
@@ -165,6 +199,8 @@ def merge_execution_turn_feedback(
     execution_notes="",
 ):
     """Merge shell and subagent results from one executed batch into planner context."""
+    if not shell_feedback_context_enabled():
+        return shell_context, execution_notes
     shell_feedback = shell_feedback_from_execution_result(
         execution_result,
         run_state=run_state,
@@ -186,7 +222,7 @@ def format_completed_batch_note(calls, *, tag="completed_batch", guidance=None):
     return (
         f"<{tag}>\n"
         f"{guidance}\n"
-        f"<successful_calls>{json.dumps(calls, ensure_ascii=False)}</successful_calls>\n"
+        f"<successful_calls>{json.dumps(compact_calls_for_note(calls), ensure_ascii=False)}</successful_calls>\n"
         f"</{tag}>"
     )
 

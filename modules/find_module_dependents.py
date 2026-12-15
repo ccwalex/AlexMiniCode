@@ -91,7 +91,7 @@ def _patterns(changed_path):
 
 def _search_command(pattern, root):
     if shutil.which("rg"):
-        cmd = ["rg", "-l", "-E", pattern]
+        cmd = ["rg", "-l", "-e", pattern]
         for name in EXCLUDE_DIRS:
             cmd.append(f"--glob=!{name}/**")
         for include in INCLUDES:
@@ -113,13 +113,14 @@ def find_module_dependents(changed_path):
     changed_rel = str(changed_path or "").strip()
     if not changed_rel or is_denied_dependency_path(changed_rel):
         return []
-    if changed_rel in _DEPENDENTS_CACHE:
-        return list(_DEPENDENTS_CACHE[changed_rel])
+    cache_key = (_project_root(), changed_rel)
+    if cache_key in _DEPENDENTS_CACHE:
+        return list(_DEPENDENTS_CACHE[cache_key])
 
     root = _project_root()
     patterns = _patterns(changed_rel)
     if not patterns:
-        _DEPENDENTS_CACHE[changed_rel] = []
+        _DEPENDENTS_CACHE[cache_key] = []
         return []
 
     dependents = []
@@ -148,7 +149,7 @@ def find_module_dependents(changed_path):
             seen.add(rel)
             dependents.append(rel)
 
-    _DEPENDENTS_CACHE[changed_rel] = list(dependents)
+    _DEPENDENTS_CACHE[cache_key] = list(dependents)
     return list(dependents)
 
 

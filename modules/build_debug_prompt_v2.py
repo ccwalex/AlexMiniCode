@@ -35,7 +35,60 @@ from scratchpad import get_scratchpad_endpoint_doc, render_scratchpad_block
 from render_file_context import get_drop_cache_endpoint_doc
 from conflict import get_conflict_endpoint_doc
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
-from docker_exec import docker_llm_shell_rules, docker_llm_shell_rules_block
+from docker_exec import docker_llm_shell_rules
+
+_PAYLOAD_LIGHT_MAX_CHARS = 8000
+
+
+def _elide_heavy_call_payload(call):
+    if not isinstance(call, dict):
+        return call
+    url = str(call.get("url") or "")
+    payload = call.get("payload")
+    if not isinstance(payload, dict):
+        return call
+    out = dict(call)
+    pl = dict(payload)
+    if url == "/write" and "content" in pl:
+        pl["content"] = "(full content in <file_context>)"
+    if url == "/edit":
+        if "edit_fn" in pl:
+            pl["edit_fn"] = "(edit_fn elided; see <file_context>)"
+        if "edit_fns" in pl:
+            pl["edit_fns"] = "(edit_fns elided; see <file_context>)"
+    out["payload"] = pl
+    return out
+
+
+def _render_payload_light(obj, max_chars=_PAYLOAD_LIGHT_MAX_CHARS, keep_tail=True):
+    compact_calls = None
+    if isinstance(obj, list):
+        compact_calls = [_elide_heavy_call_payload(c) for c in obj]
+        text = json.dumps(compact_calls, ensure_ascii=False, separators=(",", ":"))
+    elif isinstance(obj, dict) and obj.get("url"):
+        text = json.dumps(
+            _elide_heavy_call_payload(obj),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    else:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    if len(text) <= max_chars:
+        return text
+    if keep_tail:
+        return "[TRUNCATED]\n" + text[-max_chars:]
+    return text[:max_chars] + "\n[TRUNCATED]"
+
+
+def _calls_equal(a, b):
+    if a is b:
+        return True
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(
+        b, sort_keys=True, ensure_ascii=False
+    )
+
 
 def _classify_failed_call(failed_call, failed_result):
     url = ""
@@ -73,7 +126,8 @@ def _classify_failed_call(failed_call, failed_result):
 def _render_call_list(calls, *, empty_label="(none)"):
     if not calls:
         return empty_label
-    return json.dumps(calls, indent=2, ensure_ascii=False)
+    compact = [_elide_heavy_call_payload(c) for c in calls]
+    return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
 
 
 def _render_main_plan_context(
@@ -84,7 +138,6 @@ def _render_main_plan_context(
 ):
     completed = completed_main_plan_calls or []
     remaining = remaining_main_plan_calls or []
-    full_plan = main_plan_calls or []
 
     return f"""
 <main_plan_context>
@@ -104,10 +157,6 @@ These calls already succeeded in the main loop. Do NOT repeat them unless requir
 The main loop will execute these calls after debug succeeds. Do NOT execute them in the debug plan.
 {_render_call_list(remaining)}
 </remaining_main_plan_calls>
-
-<full_main_plan_calls>
-{_render_call_list(full_plan)}
-</full_main_plan_calls>
 </main_plan_context>
 """
 
@@ -398,7 +447,6 @@ Payload:
 - Use /shell only for execution or inspection.
 
 </codebase_rules>
-{docker_llm_shell_rules_block()}
 
 <module_registry_rules>
 Where module registry metadata appears in this debug prompt:
@@ -455,6 +503,25 @@ Typical debug flow:
         remaining_main_plan_calls=remaining_main_plan_calls,
     )
 
+    failed_call_light = _render_payload_light(failed_call, keep_tail=False)
+    failed_result_light = _render_payload_light(failed_result)
+    show_original_call = not _calls_equal(original_failed_call, failed_call)
+    show_original_result = not _calls_equal(original_failed_result, failed_result)
+
+    original_call_block = ""
+    if show_original_call:
+        original_call_block = f"""
+<original_failed_call>
+{_render_payload_light(original_failed_call, keep_tail=False)}
+</original_failed_call>"""
+
+    original_result_block = ""
+    if show_original_result:
+        original_result_block = f"""
+<original_failed_result>
+{_render_payload_light(original_failed_result)}
+</original_failed_result>"""
+
     user_prompt = f'''
 <debug_scope>
 Repair ONLY the failed runtime step below.
@@ -474,12 +541,13 @@ Background task context (do not execute beyond failed-step repair):
 {main_plan_context}
 
 <failed_call>
-{json.dumps(failed_call, indent=2, ensure_ascii=False)}
+{failed_call_light}
 </failed_call>
 
 <failed_result>
-{json.dumps(failed_result, indent=2, ensure_ascii=False)}
+{failed_result_light}
 </failed_result>
+{original_call_block}{original_result_block}
 
 <error_trace>
 {str(_extract_error_text(failed_result))[-8000:]}
@@ -509,22 +577,6 @@ Read-only notes preserved by the main planner before this debug repair:
 <failure_class>
 {failure_class}
 </failure_class>
-
-<original_failed_call>
-{json.dumps(original_failed_call, indent=2, ensure_ascii=False)}
-</original_failed_call>
-
-<original_failed_result>
-{json.dumps(original_failed_result, indent=2, ensure_ascii=False)}
-</original_failed_result>
-
-<current_failed_call>
-{json.dumps(failed_call, indent=2, ensure_ascii=False)}
-</current_failed_call>
-
-<current_failed_result>
-{json.dumps(failed_result, indent=2, ensure_ascii=False)}
-</current_failed_result>
 
 <debug_instructions>
 Produce a minimal debug API-call list.
@@ -563,9 +615,15 @@ def _extract_error_text(failed_result):
             if value:
                 return value
 
-        return json.dumps(failed_result, indent=2, ensure_ascii=False)
+        text = json.dumps(failed_result, ensure_ascii=False, separators=(",", ":"))
+        if len(text) > _PAYLOAD_LIGHT_MAX_CHARS:
+            return "[TRUNCATED]\n" + text[-_PAYLOAD_LIGHT_MAX_CHARS:]
+        return text
 
-    return str(failed_result)
+    text = str(failed_result)
+    if len(text) > _PAYLOAD_LIGHT_MAX_CHARS:
+        return "[TRUNCATED]\n" + text[-_PAYLOAD_LIGHT_MAX_CHARS:]
+    return text
 
 
 if __name__ == "__main__":

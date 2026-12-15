@@ -5,6 +5,7 @@ from build_feedback_context import (
     build_shell_feedback_context,
     format_completed_batch_note,
     merge_execution_turn_feedback,
+    shell_feedback_context_enabled,
 )
 from render_file_context import render_file_context
 from call_llm import call_llm_role
@@ -131,7 +132,7 @@ def _append_debug_turn_feedback(outputs_str, exec_res, run_state, plan=None, *, 
         shell_context=outputs_str,
         execution_notes=outputs_str,
     )
-    if completed and plan:
+    if completed and plan and shell_feedback_context_enabled():
         outputs_str = append_bounded(
             outputs_str,
             format_completed_batch_note(
@@ -220,6 +221,7 @@ def execute_debug_v2(
     code_tables=None,
     attached_paths=None,
     main_iteration=None,
+    block_table_cache=None,
 ):
     if run_state is None:
         run_state = RunState(task=task)
@@ -291,6 +293,7 @@ def execute_debug_v2(
             read_cache,
             code_tables=code_tables,
             path_order=attached_paths,
+            table_cache=block_table_cache,
         )
 
         system_prompt, user_prompt = build_debug_prompt_v2(
@@ -320,10 +323,20 @@ def execute_debug_v2(
             {"role": "user", "content": user_prompt}
         ]
 
+        debug_parse_state = {"error": "invalid API plan"}
+
+        def _debug_parse_valid(raw):
+            parsed = parse_api_plan(raw)
+            if parsed.get("success"):
+                return True
+            debug_parse_state["error"] = str(parsed.get("error") or "invalid API plan")
+            return False
+
         llm_response = call_llm_role_with_parse_retry(
             role="debug",
             messages=messages,
-            is_valid=lambda raw: bool(parse_api_plan(raw).get("success")),
+            is_valid=_debug_parse_valid,
+            failure_note_builder=lambda _raw: debug_parse_state["error"],
             parse_fallback_kind="execution",
             llm_call=call_llm_role,
             max_tokens=max_tokens,
@@ -412,18 +425,19 @@ def execute_debug_v2(
                 "shell_feedback": shell_feedback,
             }
         elif status == "completed":
-            outputs_str = append_bounded(
-                outputs_str,
-                format_completed_batch_note(
-                    plan,
-                    tag="completed_debug_batch",
-                    guidance=(
-                        "The previous debug API batch executed successfully but did not call /done. "
-                        "Do not repeat these successful calls. Continue repair and use /done only "
-                        "after the failed step has been revalidated."
+            if shell_feedback_context_enabled():
+                outputs_str = append_bounded(
+                    outputs_str,
+                    format_completed_batch_note(
+                        plan,
+                        tag="completed_debug_batch",
+                        guidance=(
+                            "The previous debug API batch executed successfully but did not call /done. "
+                            "Do not repeat these successful calls. Continue repair and use /done only "
+                            "after the failed step has been revalidated."
+                        ),
                     ),
-                ),
-            )
+                )
             current_failed_call = None
             current_failed_result = {
                 "error": (

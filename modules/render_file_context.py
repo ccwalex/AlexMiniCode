@@ -28,13 +28,15 @@ MODULE_METADATA = {
             "inputs": {
                 "read_cache": "dict mapping project-relative file paths to file content",
                 "code_tables": "dict or None mapping paths to optional code table text",
-                "path_order": "list or None preferred path ordering before remaining cache keys"
+                "path_order": "list or None preferred path ordering before remaining cache keys",
+                "table_cache": "dict or None mutable cache of content-hash keys to code table strings"
             },
             "outputs": "str <file_context> block or empty string when no files"
         }
     ]
 }
 
+import hashlib
 import json
 
 from build_block_table import build_block_table
@@ -89,22 +91,7 @@ def get_drop_cache_endpoint_doc(loop: str = "main") -> str:
     index = 9 if loop == "debug" else 10
     return f"""
 {index}. /drop_cache
-
-Remove specific files from <file_context> when they are no longer needed for later turns.
-
-Payload:
-{{
-  "paths": ["relative/path.py", "other/path.ts"]
-}}
-
-Rules:
-- Drop files that are large, already inspected, and not needed for remaining work.
-- If you still need findings later, copy them to /scratchpad first.
-- Do not drop a file you still need to /edit or inspect this turn unless a later /write or /read will restore it.
-- Dropped files disappear from <file_context> on the next planner turn.
-- Dropped files can be re-read later with /read.
-- Does not delete files on disk; it only removes cached prompt context.
-- Does not trigger /request_feedback by itself.
+Remove paths from <file_context>. Payload: {{"paths":["a.py"]}}. Cache-only: files stay on disk, gone from <file_context> next turn, re-readable via /read. Save findings to /scratchpad first; don't drop files needed this turn; doesn't trigger /request_feedback.
 """.strip()
 
 
@@ -126,11 +113,17 @@ def _ordered_paths(read_cache, path_order=None):
     return paths
 
 
+def _table_cache_key(path: str, text: str) -> str:
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"{path}:{digest}"
+
+
 def render_file_context(
     read_cache,
     code_tables=None,
     path_order=None,
     max_chars_per_file=None,
+    table_cache=None,
 ):
     """
     Render all cached file contents as one <file_context> block.
@@ -156,16 +149,22 @@ def render_file_context(
         parts.append("</content>")
 
         code_table = None
-        try:
-            code_type = infer_code_type(path, text)
-            blocks = build_block_table(text, path, code_type, 10, 1)
-            if blocks:
-                code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
-        except Exception:
-            code_table = None
+        cache_key = _table_cache_key(path, text)
+        if isinstance(table_cache, dict) and cache_key in table_cache:
+            code_table = table_cache.get(cache_key)
+        if not code_table:
+            try:
+                code_type = infer_code_type(path, text)
+                blocks = build_block_table(text, path, code_type, 10, 1)
+                if blocks:
+                    code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
+            except Exception:
+                code_table = None
 
         if not code_table:
             code_table = code_tables.get(path)
+        if code_table and isinstance(table_cache, dict):
+            table_cache[cache_key] = code_table
         if code_table and str(code_table).strip():
             parts.append("<code_table>")
             parts.append(str(code_table).strip())
