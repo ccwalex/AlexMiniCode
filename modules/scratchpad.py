@@ -170,6 +170,23 @@ def execute_scratchpad(scratchpad, payload):
     }
 
 
+_MAIN_SCRATCHPAD_DEBUG_MAX_CHARS = 12000
+
+
+def render_main_scratchpad_for_debug(content: str, max_chars=_MAIN_SCRATCHPAD_DEBUG_MAX_CHARS) -> str:
+    """
+    Read-only main-loop scratchpad injected into the debug planner instead of full task text.
+    """
+    text = str(content or "").strip()
+    if not text:
+        return """<scratchpad loop="main" readonly="true">
+(empty — infer repair scope from <failed_call>, <error_trace>, <file_context>, and <module_registry>. The main planner should keep task goals and constraints in the main scratchpad for debug handoff.)
+</scratchpad>"""
+    if max_chars and len(text) > max_chars:
+        text = "[TRUNCATED]\n" + text[-max_chars:]
+    return f'<scratchpad loop="main" readonly="true">\n{text}\n</scratchpad>'
+
+
 def render_scratchpad_block(content: str, loop: str = "main", iteration=None) -> str:
     """
     Inject scratchpad into planner user prompt.
@@ -202,9 +219,19 @@ def get_scratchpad_endpoint_doc(loop: str = "main") -> str:
     is_debug = loop == "debug"
 
     if is_debug:
-        description = "Debug scratchpad: task-local RAM for this repair's live working plan — hypotheses, attempted fixes, validation notes, key results; write every turn."
+        description = (
+            "Debug scratchpad: task-local RAM for this repair's working plan — scope/constraints "
+            "(from main scratchpad), hypotheses, attempted fixes, validation outcomes; append every turn. "
+            "<feedback_context> and <debug_turn_note> are dropped after one round; persist anything "
+            "you still need here or in file_context via /read before /drop_cache."
+        )
     else:
-        description = "The task-local RAM scratchpad is your live working plan across turns: conclusions, next steps, paths, constraints, open questions. Write every turn, self-contained; never copy <current_task>."
+        description = (
+            "The task-local RAM scratchpad is your live working plan across turns: task goals, "
+            "constraints, conclusions, next steps, paths, open questions. Write every turn "
+            "(main scratchpad is read-only handoff into debug repair). Self-contained; do not paste "
+            "the full <current_task>."
+        )
     index = 8 if is_debug else 9
     return f"""
 {index}. /scratchpad
@@ -224,6 +251,8 @@ if __name__ == "__main__":
     assert render_scratchpad_block("", loop="main") == ""
     assert render_scratchpad_block("note", loop="main", iteration=1) == ""
     assert '<scratchpad loop="main">' in render_scratchpad_block("note", loop="main", iteration=2)
+    assert 'readonly="true"' in render_main_scratchpad_for_debug("goal: fix tests")
+    assert "empty" in render_main_scratchpad_for_debug("").lower()
     assert "task-local RAM" in get_scratchpad_endpoint_doc("main")
     assert "live working plan" in get_scratchpad_endpoint_doc("main")
     assert "Prefer append" in get_scratchpad_endpoint_doc("main")

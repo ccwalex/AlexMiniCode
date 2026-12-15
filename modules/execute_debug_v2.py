@@ -1,10 +1,9 @@
 from build_debug_prompt_v2 import build_debug_prompt_v2
 from conflict import conflict_message, is_conflict_failure
 from build_feedback_context import (
-    append_bounded,
     build_shell_feedback_context,
     format_completed_batch_note,
-    merge_execution_turn_feedback,
+    format_debug_turn_note,
     shell_feedback_context_enabled,
 )
 from render_file_context import render_file_context
@@ -125,29 +124,6 @@ def _print_debug_plan(plan):
         print(f"  {index}: {_brief_call(call)}")
 
 
-def _append_debug_turn_feedback(outputs_str, exec_res, run_state, plan=None, *, completed=False):
-    outputs_str, _ = merge_execution_turn_feedback(
-        exec_res,
-        run_state=run_state,
-        shell_context=outputs_str,
-        execution_notes=outputs_str,
-    )
-    if completed and plan and shell_feedback_context_enabled():
-        outputs_str = append_bounded(
-            outputs_str,
-            format_completed_batch_note(
-                plan,
-                tag="completed_debug_batch",
-                guidance=(
-                    "The previous debug API batch executed successfully but did not call /done. "
-                    "Do not repeat these successful calls. Continue repair and use /done only "
-                    "after the failed step has been revalidated."
-                ),
-            ),
-        )
-    return outputs_str
-
-
 def _print_debug_execution(status, exec_res, results):
     print(f"\n[Debug Loop] Execution status: {status}")
 
@@ -242,7 +218,8 @@ def execute_debug_v2(
 
     final_effort = normalize_effort(effort)
 
-    outputs_str = ""
+    debug_turn_note = ""
+    outputs_log = ""
     debug_scratchpad = Scratchpad(name="debug")
     debug_shell_start_index = len(getattr(run_state, "shells", []))
 
@@ -301,7 +278,7 @@ def execute_debug_v2(
             failed_call=current_failed_call,
             failed_result=current_failed_result,
             run_state=run_state,
-            context=outputs_str,
+            context=debug_turn_note,
             shell_instruction_prompt=shell_instruction_prompt,
             original_failed_call=original_failed_call,
             original_failed_result=original_failed_result,
@@ -366,12 +343,21 @@ def execute_debug_v2(
                 "results": [],
                 "run_state": run_state,
                 "read_cache": read_cache,
-                "outputs": outputs_str,
+                "outputs": outputs_log,
                 "reason": reason
             }
 
         plan = parse_res.get("calls", [])
         _print_debug_plan(plan)
+
+        # One-round turnover: prior shell output and debug_turn_note were consumed by the planner.
+        if debug_turn_note:
+            print(
+                "[Debug Loop] Feedback turnover: dropping prior debug_turn_note "
+                "for the next round"
+            )
+        debug_turn_note = ""
+        debug_shell_start_index = len(getattr(run_state, "shells", []))
 
         parent_iter = main_iteration if main_iteration is not None else "x"
         exec_res = execute_api_plan(
@@ -391,16 +377,29 @@ def execute_debug_v2(
         results = exec_res.get("results", [])
         status = exec_res.get("status", "failed")
 
-        outputs_str += f"\n--- Iteration {i+1} ---\n"
-        outputs_str += preview(exec_res, 1000)
-
         _print_debug_execution(status, exec_res, results)
 
-        outputs_str = _append_debug_turn_feedback(
-            outputs_str,
+        outputs_log += f"\n--- Iteration {i+1} status={status} ---\n"
+        outputs_log += preview(exec_res, 1000)
+
+        debug_turn_note = format_debug_turn_note(
             exec_res,
-            run_state,
+            iteration=i + 1,
+            plan=plan,
         )
+        if status == "completed" and shell_feedback_context_enabled():
+            debug_turn_note = (
+                f"{debug_turn_note}\n"
+                + format_completed_batch_note(
+                    plan,
+                    tag="completed_debug_batch",
+                    guidance=(
+                        "The previous debug API batch executed successfully but did not call /done. "
+                        "Do not repeat these successful calls. Continue repair and use /done only "
+                        "after the failed step has been revalidated."
+                    ),
+                )
+            ).strip()
 
         if status == "request_feedback":
             print("[Debug Loop] request_feedback received; continuing to next debug iteration")
@@ -420,24 +419,11 @@ def execute_debug_v2(
                 "results": results,
                 "run_state": run_state,
                 "read_cache": read_cache,
-                "outputs": outputs_str,
+                "outputs": outputs_log,
                 "reason": reason,
                 "shell_feedback": shell_feedback,
             }
         elif status == "completed":
-            if shell_feedback_context_enabled():
-                outputs_str = append_bounded(
-                    outputs_str,
-                    format_completed_batch_note(
-                        plan,
-                        tag="completed_debug_batch",
-                        guidance=(
-                            "The previous debug API batch executed successfully but did not call /done. "
-                            "Do not repeat these successful calls. Continue repair and use /done only "
-                            "after the failed step has been revalidated."
-                        ),
-                    ),
-                )
             current_failed_call = None
             current_failed_result = {
                 "error": (
@@ -461,7 +447,7 @@ def execute_debug_v2(
                 "results": results,
                 "run_state": run_state,
                 "read_cache": read_cache,
-                "outputs": outputs_str,
+                "outputs": outputs_log,
                 "reason": conflict_text,
                 "conflict": True,
                 "conflict_output": conflict_output,
@@ -486,7 +472,7 @@ def execute_debug_v2(
         "results": [],
         "run_state": run_state,
         "read_cache": read_cache,
-        "outputs": outputs_str,
+        "outputs": outputs_log,
         "reason": reason,
     }
 

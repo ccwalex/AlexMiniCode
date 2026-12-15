@@ -240,6 +240,58 @@ def merge_execution_turn_feedback(
     return shell_context, execution_notes
 
 
+def format_debug_turn_note(execution_result, iteration=None, *, plan=None):
+    """One-round debug feedback: last execution batch only (not accumulated history)."""
+    if not isinstance(execution_result, dict):
+        return ""
+
+    status = str(execution_result.get("status") or "unknown")
+    iter_attr = ""
+    if iteration is not None:
+        iter_attr = f' iteration="{int(iteration)}"'
+
+    parts = [f"<debug_turn_note{iter_attr} status=\"{status}\">"]
+
+    if plan:
+        parts.append(
+            "<planned_calls>"
+            + json.dumps(compact_calls_for_note(plan), ensure_ascii=False)
+            + "</planned_calls>"
+        )
+
+    if status == "failed":
+        failed_call = execution_result.get("failed_call")
+        failed_result = execution_result.get("failed_result")
+        if isinstance(failed_call, dict):
+            url = str(failed_call.get("url") or "?")
+            payload = failed_call.get("payload") or {}
+            cmd = payload.get("cmd") if isinstance(payload, dict) else None
+            path = payload.get("path") if isinstance(payload, dict) else None
+            detail = f"url={url}"
+            if cmd:
+                detail += f" cmd={str(cmd)[:200]}"
+            if path:
+                detail += f" path={path}"
+            parts.append(f"<failed_step>{detail}</failed_step>")
+        if isinstance(failed_result, dict):
+            for key in ("error", "reason", "stderr", "stdout", "output"):
+                value = failed_result.get(key)
+                if value:
+                    text = truncate_text(str(value), 1200, tail=True)
+                    parts.append(f"<failure_{key}>{text}</failure_{key}>")
+                    break
+    elif status == "completed":
+        parts.append(
+            "<note>Debug batch succeeded without /done; revalidate the failed step, "
+            "then call /done.</note>"
+        )
+    elif status == "request_feedback":
+        parts.append("<note>Inspection/read outputs are in <file_context> next turn.</note>")
+
+    parts.append("</debug_turn_note>")
+    return "\n".join(parts)
+
+
 def format_completed_batch_note(calls, *, tag="completed_batch", guidance=None):
     guidance = guidance or (
         "The previous API batch executed successfully but did not call /done. "
@@ -470,6 +522,19 @@ if __name__ == "__main__":
     note = format_completed_batch_note([{"url": "/shell", "payload": {"cmd": "pytest"}}])
     assert "<completed_batch>" in note
     assert "pytest" in note
+
+    debug_note = format_debug_turn_note(
+        {
+            "status": "failed",
+            "failed_call": {"url": "/shell", "payload": {"cmd": "python t.py"}},
+            "failed_result": {"error": "boom"},
+        },
+        iteration=2,
+        plan=[{"url": "/shell", "payload": {"cmd": "python t.py"}}],
+    )
+    assert "<debug_turn_note" in debug_note
+    assert "boom" in debug_note
+    assert "python t.py" in debug_note
 
     print(fb)
     print("BUILD_FEEDBACK_CONTEXT SELF TEST PASSED")
