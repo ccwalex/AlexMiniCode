@@ -144,6 +144,7 @@ Remember to use this for any read_file actions
 - Use write_file for file creation/modification.
 - Use run_shell only for execution or inspection.
 - Do not use shell redirection for file writes.
+- Do not write one-off scripts that serve a single use only; run commands directly with run_shell instead.
 </codebase_rules>
 
 <output_format>

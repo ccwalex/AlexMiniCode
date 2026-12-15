@@ -445,6 +445,7 @@ Payload:
 - Use /write for full file creation/overwrite.
 - Use /edit for structured edits of existing larger files, do full overwrite if many changes.
 - Use /shell only for execution or inspection.
+- Do not write one-off scripts that serve a single use only; run commands directly with /shell instead.
 
 </codebase_rules>
 

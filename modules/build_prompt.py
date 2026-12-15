@@ -136,6 +136,7 @@ Remember to use this for any read_file actions
 - Use write_file for any file creation or modification.
 - Do NOT use shell redirection: >, >>, <<.
 - Do NOT use cat > file, echo > file, heredocs, sed -i, or tee to modify files.
+- Do not write one-off scripts that serve a single use only; run commands directly with run_shell instead.
 - Use run_shell only for execution or inspection.
 - Main scripts should generally be run from the project root.
 - If running Python scripts inside code/, use commands like:
