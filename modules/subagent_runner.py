@@ -112,7 +112,11 @@ def _text(value, limit=MAX_RETURN_CHARS):
     return text
 
 
-def _load_file_context(files):
+def _load_file_context(files, role="review"):
+    try:
+        role = normalize_subagent_role(role)
+    except ValueError:
+        role = "review"
     cache = {}
     errors = []
     normalized = []
@@ -129,7 +133,14 @@ def _load_file_context(files):
             cache[path] = content
         else:
             errors.append(f"{path}: {content}")
-    return render_file_context(cache, path_order=normalized), errors
+    return (
+        render_file_context(
+            cache,
+            path_order=normalized,
+            include_code_tables=(role == "implement"),
+        ),
+        errors,
+    )
 
 
 def _summary_result(*, success, role, status, summary, artifacts=None, run_id=None, error=None):
@@ -177,7 +188,14 @@ def _subagent_worker_max_iterations(role: str) -> int:
         return 10
 
 
-def _build_repair_task(original_task, prior_result, attempt, max_loops):
+def _tail_text(value, limit=8000):
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    return "[TRUNCATED — prior scratchpad tail]\n" + text[-limit:]
+
+
+def _build_repair_task(original_task, prior_result, attempt, max_loops, prior_scratchpad=None):
     parts = [str(original_task or "").strip(), ""]
     parts.append("<prior_subagent_failure>")
     parts.append(f"attempt: {attempt}/{max_loops}")
@@ -191,6 +209,9 @@ def _build_repair_task(original_task, prior_result, attempt, max_loops):
     if summary:
         parts.append(f"summary: {_text(summary, 2000)}")
     parts.append("</prior_subagent_failure>")
+    scratch = _tail_text(prior_scratchpad)
+    if scratch:
+        parts.extend(["", "<prior_subagent_scratchpad>", scratch, "</prior_subagent_scratchpad>"])
     parts.append(
         "A prior peer subagent with the same role failed. "
         "Repair the failure above and complete the delegated task."
@@ -317,24 +338,32 @@ def _resolve_subagent_llm_settings(role: str) -> dict:
 
 def _delegation_rules_for_role(role):
     role = normalize_subagent_role(role)
-    common = [
-        "Complete this task independently. Do not delegate to another subagent.",
-        "Be concise: use minimal output length; do not write for aesthetics.",
-    ]
     if role == "implement":
-        return common + [
-            "You are an executor, not a planner: apply the closed checklist in <delegated_task>.",
-            "Do not reopen architecture, expand scope, or invent requirements.",
-            "If the brief is ambiguous or incomplete, end with /done summarizing what is missing; do not guess.",
-            "End with /done whose summary lists paths changed and verify result only.",
+        return [
+            "End with /done; summary = paths changed + verification result.",
         ]
-    return common + [
-        "End with /done whose summary is a brief, minimal result for the parent planner.",
+    return [
+        "End with /done; summary = concise findings for the parent.",
     ]
+
+
+def _scratchpad_from_child_result(child_result):
+    if not isinstance(child_result, dict):
+        return None
+    state = child_result.get("run_state")
+    if isinstance(state, dict):
+        scratch = state.get("scratchpad_snapshot")
+        if str(scratch or "").strip():
+            return scratch
+    if hasattr(state, "scratchpad_snapshot"):
+        scratch = getattr(state, "scratchpad_snapshot", None)
+        if str(scratch or "").strip():
+            return scratch
+    return None
 
 
 def _run_process(task, role, files, timeout_seconds):
-    file_context, read_errors = _load_file_context(files)
+    file_context, read_errors = _load_file_context(files, role)
     task_parts = [
         "<delegated_task>",
         task,
@@ -382,6 +411,7 @@ def _run_process(task, role, files, timeout_seconds):
         env = os.environ.copy()
         env["AGENT_SUBAGENT_DEPTH"] = "1"
         env["AGENT_SUBAGENT_ROLE"] = role
+        env["AGENT_SUBAGENT_RUN_ID"] = run_id
         # Child stdout is captured separately; do not let the worker rewrite
         # the parent job's steps.jsonl or rewritten_task.txt.
         env.pop("GEN2_JOB_DIR", None)
@@ -470,7 +500,7 @@ def _run_process(task, role, files, timeout_seconds):
             child_result.get("reason") if not child_success else ""
         )
         success = bool(child_success and str(summary or "").strip())
-        return _summary_result(
+        result = _summary_result(
             success=success,
             role=role,
             status=child_result.get("status"),
@@ -484,6 +514,10 @@ def _run_process(task, role, files, timeout_seconds):
                 or ("successful subagent returned an empty /done summary" if child_success else f"worker exited {return_code}")
             ),
         )
+        child_scratchpad = _scratchpad_from_child_result(child_result)
+        if child_scratchpad is not None:
+            result["_child_scratchpad"] = child_scratchpad
+        return result
 
 
 def run_subagent(task, role="review", files=None, timeout_seconds=None, **kwargs):
@@ -526,6 +560,7 @@ def run_subagent(task, role="review", files=None, timeout_seconds=None, **kwargs
     effective_task = task
     max_repair_loops = _max_subagent_repair_loops(role)
     last_result = None
+    prior_scratchpad = None
 
     for attempt in range(1, max_repair_loops + 1):
         if attempt > 1:
@@ -535,6 +570,9 @@ def run_subagent(task, role="review", files=None, timeout_seconds=None, **kwargs
             )
 
         last_result = _run_process(effective_task, role, files, timeout_seconds)
+        child_scratch = last_result.pop("_child_scratchpad", None)
+        if child_scratch:
+            prior_scratchpad = child_scratch
         if last_result.get("success"):
             return last_result
 
@@ -550,6 +588,7 @@ def run_subagent(task, role="review", files=None, timeout_seconds=None, **kwargs
             last_result,
             attempt,
             max_repair_loops,
+            prior_scratchpad=prior_scratchpad,
         )
 
     return last_result

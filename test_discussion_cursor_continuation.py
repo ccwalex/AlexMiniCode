@@ -505,7 +505,7 @@ def test_planning_tool_call_executes_review_then_reinvokes():
         assert captured_specs[0][0]["payload"]["task"] == "inspect auth"
         agent = _FakeAgentModule.created[0][0]
         assert len(agent.sent) == 2
-        assert "<subagent_result>" in agent.sent[1]
+        assert "<subagent " in agent.sent[1]
         assert "auth lives in a.py" in agent.sent[1]
         assert "<tool_call>" not in result["assistant_message"]
         session_messages = dm.load_session()["messages"]

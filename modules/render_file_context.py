@@ -124,6 +124,7 @@ def render_file_context(
     path_order=None,
     max_chars_per_file=None,
     table_cache=None,
+    include_code_tables=True,
 ):
     """
     Render all cached file contents as one <file_context> block.
@@ -148,27 +149,28 @@ def render_file_context(
         parts.append(text)
         parts.append("</content>")
 
-        code_table = None
-        cache_key = _table_cache_key(path, text)
-        if isinstance(table_cache, dict) and cache_key in table_cache:
-            code_table = table_cache.get(cache_key)
-        if not code_table:
-            try:
-                code_type = infer_code_type(path, text)
-                blocks = build_block_table(text, path, code_type, 10, 1)
-                if blocks:
-                    code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
-            except Exception:
-                code_table = None
+        if include_code_tables:
+            code_table = None
+            cache_key = _table_cache_key(path, text)
+            if isinstance(table_cache, dict) and cache_key in table_cache:
+                code_table = table_cache.get(cache_key)
+            if not code_table:
+                try:
+                    code_type = infer_code_type(path, text)
+                    blocks = build_block_table(text, path, code_type, 10, 1)
+                    if blocks:
+                        code_table = json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
+                except Exception:
+                    code_table = None
 
-        if not code_table:
-            code_table = code_tables.get(path)
-        if code_table and isinstance(table_cache, dict):
-            table_cache[cache_key] = code_table
-        if code_table and str(code_table).strip():
-            parts.append("<code_table>")
-            parts.append(str(code_table).strip())
-            parts.append("</code_table>")
+            if not code_table:
+                code_table = code_tables.get(path)
+            if code_table and isinstance(table_cache, dict):
+                table_cache[cache_key] = code_table
+            if code_table and str(code_table).strip():
+                parts.append("<code_table>")
+                parts.append(str(code_table).strip())
+                parts.append("</code_table>")
 
         parts.append(f"</{tag}>")
 

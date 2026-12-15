@@ -131,7 +131,7 @@ def test_format_helpers():
         ]
     )
     assert body.startswith("<tool_results>")
-    assert "<subagent_result>" in body
+    assert "<subagent " in body
     assert "auth lives in a.py" in body
 
 
