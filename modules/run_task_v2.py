@@ -837,7 +837,7 @@ def _run_task_v2(
                     run_state = debug_result.get("run_state", run_state)
                     read_cache = debug_result.get("read_cache", read_cache)
                     debug_shell_feedback = str(debug_result.get("shell_feedback") or "").strip()
-                    if debug_shell_feedback:
+                    if debug_shell_feedback and shell_feedback_context_enabled():
                         shell_context = _append_bounded(shell_context, debug_shell_feedback)
 
                 if isinstance(debug_result, dict) and debug_result.get("conflict"):

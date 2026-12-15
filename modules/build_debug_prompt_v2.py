@@ -60,7 +60,7 @@ def _elide_heavy_call_payload(call):
     return out
 
 
-def _render_payload_light(obj, max_chars=_PAYLOAD_LIGHT_MAX_CHARS):
+def _render_payload_light(obj, max_chars=_PAYLOAD_LIGHT_MAX_CHARS, keep_tail=True):
     compact_calls = None
     if isinstance(obj, list):
         compact_calls = [_elide_heavy_call_payload(c) for c in obj]
@@ -75,7 +75,9 @@ def _render_payload_light(obj, max_chars=_PAYLOAD_LIGHT_MAX_CHARS):
         text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     if len(text) <= max_chars:
         return text
-    return "[TRUNCATED]\n" + text[-max_chars:]
+    if keep_tail:
+        return "[TRUNCATED]\n" + text[-max_chars:]
+    return text[:max_chars] + "\n[TRUNCATED]"
 
 
 def _calls_equal(a, b):
@@ -501,7 +503,7 @@ Typical debug flow:
         remaining_main_plan_calls=remaining_main_plan_calls,
     )
 
-    failed_call_light = _render_payload_light(failed_call)
+    failed_call_light = _render_payload_light(failed_call, keep_tail=False)
     failed_result_light = _render_payload_light(failed_result)
     show_original_call = not _calls_equal(original_failed_call, failed_call)
     show_original_result = not _calls_equal(original_failed_result, failed_result)
@@ -510,7 +512,7 @@ Typical debug flow:
     if show_original_call:
         original_call_block = f"""
 <original_failed_call>
-{_render_payload_light(original_failed_call)}
+{_render_payload_light(original_failed_call, keep_tail=False)}
 </original_failed_call>"""
 
     original_result_block = ""

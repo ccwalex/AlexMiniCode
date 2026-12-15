@@ -206,9 +206,8 @@ def run_job(job_dir):
             job_mode = str(config.get("job_mode") or "execution").strip() or "execution"
             os.environ["GEN2_JOB_MODE"] = job_mode
             shell_fb = config.get("shell_feedback_context", True)
-            os.environ["GEN2_SHELL_FEEDBACK_CONTEXT"] = (
-                "on" if shell_fb not in (False, 0, "0", "false", "off") else "off"
-            )
+            shell_fb_off = shell_fb is False or str(shell_fb).strip().lower() in ("0", "false", "no", "off")
+            os.environ["GEN2_SHELL_FEEDBACK_CONTEXT"] = "off" if shell_fb_off else "on"
             try:
                 from modules.docker_exec import apply_shell_execution_env
 
