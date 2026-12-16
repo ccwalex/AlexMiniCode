@@ -219,6 +219,7 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
         "<tool_feedback_context> holds the previous turn's shell output. It is dropped after "
         "the next turn: persist anything you still need via /scratchpad in the current turn.\n"
         "/scratchpad and /drop_cache are available.\n"
+        "use minimal information, utilize attached files, do not explore beyond the task or rediscover what is already known\n"
     )
     if role == "review":
         shared += (
@@ -312,6 +313,7 @@ Payload: {"task":"brief; review=goal+deliverable, implement=checklist only","rol
 Planner: produce an executable plan for <current_task> as API calls.
 Return ONLY valid JSON: a list of {{"url":...,"payload":...}} objects; no markdown/explanations/code fences/wrapper.
 Skip files covered by metadata/task; prefer trailing review /subagent over parent /read for exploration; end inspection turns with /request_feedback; verification only when asked.
+do not explore beyond the task or rediscover what is already known, do not assign subagents to review attached files, use minimal information, utilize attached files, do not explore beyond the task or rediscover what is already known
 </system>
 
 
