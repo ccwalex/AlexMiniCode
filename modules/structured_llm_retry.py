@@ -109,16 +109,20 @@ def _fallback_overrides(kind: str) -> dict:
 
 
 def _respect_primary_source(extra: dict, call_kwargs: dict) -> dict:
-    """Keep the caller's transport; parse fallback may only change model/effort/tokens."""
-    primary = str(call_kwargs.get("source") or "").strip().lower()
-    if not primary:
-        return extra
+    """
+    Keep the parse fallback's own configured source.
 
-    pinned = dict(extra)
-    pinned["source"] = primary
-    if primary != "cursor":
-        pinned.pop("cursor_params", None)
-    return pinned
+    The fallback entry in Model Config carries an explicit `source`, so it is
+    the user's stated choice; pinning it to the primary source instead produced
+    cross-provider model ids (e.g. source=cursor with an OpenCode model id).
+    cursor_params only travel with a cursor attempt.
+    """
+    del call_kwargs  # kept for call-site compatibility
+    resolved = dict(extra)
+    source = str(resolved.get("source") or "").strip().lower()
+    if source != "cursor":
+        resolved.pop("cursor_params", None)
+    return resolved
 
 
 def _messages_with_retry_note(messages, error_text: str):
@@ -299,7 +303,31 @@ if __name__ == "__main__":
         )
     finally:
         _fallback_overrides = original_fallback
-    assert source_calls["sources"] == ["opencode", "opencode", "opencode"]
+    # The fallback entry's own source is honored, so the cursor_params that
+    # belong to it survive instead of being pinned onto an OpenCode attempt.
+    assert source_calls["sources"] == ["opencode", "opencode", "cursor"]
+    assert source_calls["cursor_params"] == [None, None, [{"id": "fast", "value": "true"}]]
+
+    # A non-cursor fallback must not carry cursor_params.
+    _fallback_overrides = lambda kind: {
+        "source": "opencode",
+        "model": "deepseek-v4-flash",
+        "cursor_params": [{"id": "fast", "value": "true"}],
+    }
+    source_calls = {"sources": [], "cursor_params": []}
+    try:
+        call_llm_role_with_parse_retry(
+            role="debug",
+            messages=[{"role": "user", "content": "x"}],
+            is_valid=always_invalid,
+            parse_fallback_kind="execution",
+            llm_call=lambda **kwargs: tracking_source_llm(**kwargs),
+            source="cursor",
+            model="composer-2.5",
+        )
+    finally:
+        _fallback_overrides = original_fallback
+    assert source_calls["sources"] == ["cursor", "cursor", "opencode"]
     assert source_calls["cursor_params"] == [None, None, None]
 
     print("STRUCTURED_LLM_RETRY SELF TEST PASSED")

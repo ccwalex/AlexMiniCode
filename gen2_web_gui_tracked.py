@@ -1043,16 +1043,18 @@ def normalize_submission(data):
     ensure_module_path()
     from modules.model_config import (
         get_role_config,
+        normalize_llm_source,
         normalize_role_overrides,
         SUBAGENT_ROLES,
         _normalize_role_entry,
     )
     from modules.cfg import CFG
     planner=get_role_config('main_planner')
-    llm_source=str(data.get('llm_source') or data.get('source') or planner.get('source') or 'opencode').strip().lower()
-    if llm_source == 'relay':
-        llm_source = 'opencode'
-    if llm_source not in ('opencode','cursor'): llm_source=planner.get('source') or 'opencode'
+    # Single source of truth: model_config.LLM_SOURCES via normalize_llm_source.
+    # An unknown/empty submitted source falls back to the planner's source.
+    llm_source=(normalize_llm_source(data.get('llm_source') or data.get('source') or planner.get('source'))
+                or normalize_llm_source(planner.get('source'))
+                or 'opencode')
     model=str(data.get('model') or planner.get('model') or DEFAULT_MODEL).strip() or DEFAULT_MODEL
     effort=str(data.get('effort') or planner.get('effort') or DEFAULT_EFFORT).strip() or DEFAULT_EFFORT
     cursor_params=data.get('cursor_params') if isinstance(data.get('cursor_params'), list) else planner.get('cursor_params')

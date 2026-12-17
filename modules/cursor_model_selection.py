@@ -28,6 +28,24 @@ MODULE_METADATA = {
 CURSOR_FAST_PARAM_ID = "fast"
 CURSOR_FAST_DISABLED_VALUE = "false"
 
+# Cursor models declare their reasoning knob under one of these ids; the id
+# differs per model (composer uses "thinking", others "effort"/"reasoning").
+EFFORT_PARAM_IDS = ("reasoning_effort", "reasoning", "effort", "thinking")
+
+# Cursor's spellings of each normalized effort level, most specific first.
+EFFORT_VALUE_ALIASES = {
+    "low": ("low",),
+    "medium": ("medium",),
+    "high": ("high",),
+}
+EFFORT_VALUE_ALIASES_EXTRA = {
+    "xhigh": ("xhigh", "extra-high"),
+    "max": ("max",),
+    "off": ("none", "off"),
+}
+
+_CURSOR_CATALOG_CACHE: dict | None = None
+
 
 def normalize_cursor_params(params) -> list[dict[str, str]]:
     out = []
@@ -48,31 +66,133 @@ def _param_id(item: dict) -> str:
     return str((item or {}).get("id") or "").strip().lower()
 
 
-def apply_cursor_runtime_params(model_id: str, cursor_params=None) -> list[dict[str, str]]:
+def _param_definitions(model_item):
+    params = getattr(model_item, "parameters", None)
+    if params is None and isinstance(model_item, dict):
+        params = model_item.get("parameters")
+    return params or ()
+
+
+def _param_definition_id(param) -> str:
+    if isinstance(param, dict):
+        return str(param.get("id") or "").strip()
+    return str(getattr(param, "id", "") or "").strip()
+
+
+def _param_definition_values(param) -> list[str]:
+    if isinstance(param, dict):
+        values = param.get("values")
+    else:
+        values = getattr(param, "values", None)
+    out = []
+    for value in values or ():
+        if isinstance(value, dict):
+            raw = value.get("value")
+        else:
+            raw = getattr(value, "value", value)
+        if raw is not None and str(raw).strip():
+            out.append(str(raw).strip())
+    return out
+
+
+def load_cursor_model_catalog() -> dict:
+    """Return {model_id: catalog item} from Cursor.models.list(), or {} on failure."""
+    global _CURSOR_CATALOG_CACHE
+    if _CURSOR_CATALOG_CACHE is not None:
+        return _CURSOR_CATALOG_CACHE
+
+    catalog: dict = {}
+    try:
+        from cursor_sdk import Cursor
+
+        raw = Cursor.models.list()
+        items = raw.get("models") if isinstance(raw, dict) else raw
+        for item in items or ():
+            if isinstance(item, dict):
+                model_id = str(item.get("id") or "").strip()
+            else:
+                model_id = str(getattr(item, "id", "") or "").strip()
+            if model_id:
+                catalog[model_id] = item
+    except Exception:
+        catalog = {}
+
+    _CURSOR_CATALOG_CACHE = catalog
+    return catalog
+
+
+def reset_cursor_model_catalog() -> None:
+    global _CURSOR_CATALOG_CACHE
+    _CURSOR_CATALOG_CACHE = None
+
+
+def resolve_cursor_effort_params(model_id: str, effort, catalog=None) -> list[dict[str, str]]:
+    """
+    Map a normalized effort level onto the model's own reasoning parameter.
+
+    Returns [] when the model is not in the catalog or takes no matching value,
+    so callers never send a parameter the account's model does not declare.
+    """
+    level = str(effort or "").strip().lower()
+    if not level:
+        return []
+
+    aliases = EFFORT_VALUE_ALIASES.get(level) or EFFORT_VALUE_ALIASES_EXTRA.get(level) or ()
+    if not aliases:
+        return []
+
+    model_id = str(model_id or "").strip()
+    if not model_id:
+        return []
+
+    catalog = load_cursor_model_catalog() if catalog is None else catalog
+    item = catalog.get(model_id)
+    if item is None:
+        return []
+
+    for param in _param_definitions(item):
+        param_id = _param_definition_id(param)
+        if param_id.lower() not in EFFORT_PARAM_IDS:
+            continue
+        values = _param_definition_values(param)
+        for alias in aliases:
+            for value in values:
+                if value.lower() == alias:
+                    return [{"id": param_id, "value": value}]
+    return []
+
+
+def apply_cursor_runtime_params(model_id: str, cursor_params=None, effort=None) -> list[dict[str, str]]:
     """
     Normalize Cursor params for Gen2 runtime calls.
 
     Strip any fast=true selection and force fast=false for Composer, Grok,
-    and all other Cursor models.
+    and all other Cursor models. When `effort` is given, add the model's own
+    reasoning parameter unless the caller already supplied one.
     """
-    _ = str(model_id or "").strip()
+    model_id = str(model_id or "").strip()
     params = [
         item
         for item in normalize_cursor_params(cursor_params)
         if _param_id(item) != CURSOR_FAST_PARAM_ID
     ]
+
+    has_effort = any(_param_id(item) in EFFORT_PARAM_IDS for item in params)
+    if effort and not has_effort:
+        params.extend(resolve_cursor_effort_params(model_id, effort))
+
     params.append({"id": CURSOR_FAST_PARAM_ID, "value": CURSOR_FAST_DISABLED_VALUE})
     return params
 
 
-def build_cursor_model_value(model_id: str, cursor_params=None):
+def build_cursor_model_value(model_id: str, cursor_params=None, effort=None):
     """
     Build a Cursor SDK model value with runtime params applied.
 
     Always returns a ModelSelection when runtime params are present.
     """
     model_id = str(model_id or "").strip() or "auto"
-    params = apply_cursor_runtime_params(model_id, cursor_params)
+    params = apply_cursor_runtime_params(model_id, cursor_params, effort)
 
     if not params:
         return model_id
@@ -168,6 +288,53 @@ if __name__ == "__main__":
         [{"id": "fast", "value": "true"}],
     ) == [{"id": "fast", "value": "false"}]
     assert apply_cursor_runtime_params("grok-4.5") == [{"id": "fast", "value": "false"}]
+
+    fake_catalog = {
+        "composer-2.5": {
+            "id": "composer-2.5",
+            "parameters": [
+                {
+                    "id": "thinking",
+                    "values": [{"value": "low"}, {"value": "high"}],
+                }
+            ],
+        },
+        "grok-4.5": {
+            "id": "grok-4.5",
+            "parameters": [
+                {"id": "reasoning_effort", "values": [{"value": "low"}, {"value": "medium"}]}
+            ],
+        },
+    }
+    assert resolve_cursor_effort_params("composer-2.5", "high", catalog=fake_catalog) == [
+        {"id": "thinking", "value": "high"}
+    ]
+    assert resolve_cursor_effort_params("grok-4.5", "medium", catalog=fake_catalog) == [
+        {"id": "reasoning_effort", "value": "medium"}
+    ]
+    # Unknown model, or a level the model does not declare, must not emit a param.
+    assert resolve_cursor_effort_params("unknown-model", "high", catalog=fake_catalog) == []
+    assert resolve_cursor_effort_params("grok-4.5", "high", catalog=fake_catalog) == []
+
+    # Runtime params append the resolved effort before the forced fast=false.
+    _CURSOR_CATALOG_CACHE = fake_catalog
+    try:
+        assert apply_cursor_runtime_params("composer-2.5", None, "high") == [
+            {"id": "thinking", "value": "high"},
+            {"id": "fast", "value": "false"},
+        ]
+        # An explicitly supplied reasoning param wins over the effort argument.
+        assert apply_cursor_runtime_params(
+            "composer-2.5",
+            [{"id": "thinking", "value": "low"}],
+            "high",
+        ) == [
+            {"id": "thinking", "value": "low"},
+            {"id": "fast", "value": "false"},
+        ]
+    finally:
+        reset_cursor_model_catalog()
+
     assert parse_model_selection(
         '{"id":"composer-2.5","params":[{"id":"fast","value":"true"}]}'
     ) == {

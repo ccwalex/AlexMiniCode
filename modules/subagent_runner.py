@@ -308,7 +308,10 @@ def _resolve_subagent_llm_settings(role: str) -> dict:
     """Resolve subagent LLM settings from role config (incl. per-job overrides).
 
     Subagent roles never inherit the parent job planner source/model when the
-    role config specifies them — only empty model falls back to the job model.
+    role config specifies them — only an empty model falls back to the job
+    model, and only when the two share a source. A model id is provider-
+    specific, so borrowing one across sources (e.g. an OpenCode id on the
+    Cursor SDK) would fail at call time.
     """
     role_name = ROLE_CONFIGS[role]
     role_cfg = get_role_config(role_name)
@@ -319,6 +322,12 @@ def _resolve_subagent_llm_settings(role: str) -> dict:
     job_cfg = get_job_llm_config()
     job_source = normalize_llm_source(job_cfg.get("llm_source"))
     if not model:
+        if job_source and job_source != llm_source:
+            raise RuntimeError(
+                f"subagent role '{role_name}' has source={llm_source} but no model, "
+                f"and the job planner model belongs to source={job_source}; "
+                "configure a model for this role in Model Config"
+            )
         model = str(job_cfg.get("model") or "").strip()
     if job_source and job_source != llm_source:
         print(

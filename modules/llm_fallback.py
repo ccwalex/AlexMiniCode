@@ -45,17 +45,16 @@ MODEL_ALIASES = {
     "gemini-3.5-flash": "5.3-codex",
 }
 
-# Ordered fallback chains keyed by canonical primary model id.
-# Each entry may include cursor_params for preset variants such as fast=true.
-FALLBACK_CHAINS: dict[str, list[dict[str, object]]] = {
-    "composer-2.5": [
-        {"source": "cursor", "model": "composer-2.5", "cursor_params": []},
-        # Replace the grok ids/params below with values from Cursor.models.list().
-        {"source": "cursor", "model": "grok-4.5", "cursor_params": []},
-        {"source": "cursor", "model": "grok-4.6", "cursor_params": []},
-        {"source": "opencode", "model": "kimi-k2.7-code", "cursor_params": []},
-    ],
-}
+# Cursor models tried after the primary when the primary is unavailable.
+# Filtered against the live Cursor.models.list() catalog at call time, so a
+# retired id is skipped instead of burning a guaranteed failure. Keep the
+# cross-provider attempt last: it changes source, which is a bigger step than
+# switching model within the same provider.
+CURSOR_FALLBACK_MODELS = ("composer-2.5", "grok-4.6", "grok-4.5")
+OPENCODE_FALLBACK_MODEL = "kimi-k2.7-code"
+
+# Explicit per-model chains still win when a model needs something unusual.
+FALLBACK_CHAINS: dict[str, list[dict[str, object]]] = {}
 
 _RETRYABLE_PATTERNS = (
     r"quota",
@@ -110,6 +109,37 @@ def _selection_key(model, cursor_params=None) -> str:
     )
 
 
+def _catalog_model_ids() -> set[str] | None:
+    """
+    Live Cursor model ids, or None when the catalog is unavailable.
+
+    None means "don't filter" so an offline/degraded environment keeps the
+    previously hardcoded behaviour rather than silently losing fallbacks.
+    """
+    try:
+        from cursor_model_selection import load_cursor_model_catalog
+
+        catalog = load_cursor_model_catalog()
+    except Exception:
+        return None
+    return set(catalog) or None
+
+
+def _generated_cursor_chain(model_id: str, catalog_ids: set[str] | None) -> list[dict[str, object]]:
+    candidates = [model_id] + [
+        item for item in CURSOR_FALLBACK_MODELS if item != model_id
+    ]
+    chain = []
+    for candidate in candidates:
+        if catalog_ids is not None and candidate not in catalog_ids:
+            continue
+        chain.append({"source": "cursor", "model": candidate, "cursor_params": []})
+    chain.append(
+        {"source": "opencode", "model": OPENCODE_FALLBACK_MODEL, "cursor_params": []}
+    )
+    return chain
+
+
 def build_fallback_chain(source: str, model, cursor_params=None) -> list[dict[str, object]]:
     """
     Return ordered LLM attempts for the requested source/model pair.
@@ -126,9 +156,9 @@ def build_fallback_chain(source: str, model, cursor_params=None) -> list[dict[st
     if source != "cursor" or not model_id:
         return [{"source": source or "opencode", "model": model_id or str(model or "").strip(), "cursor_params": params}]
 
-    chain = FALLBACK_CHAINS.get(model_id)
-    if not chain:
-        return [{"source": "cursor", "model": model_id, "cursor_params": params}]
+    chain = FALLBACK_CHAINS.get(model_id) or _generated_cursor_chain(
+        model_id, _catalog_model_ids()
+    )
 
     primary_key = _selection_key(model_id, params)
     resolved = []
@@ -197,10 +227,14 @@ def format_fallback_attempt(attempt: dict) -> str:
 
 
 if __name__ == "__main__":
+    from cursor_model_selection import reset_cursor_model_catalog
+
+    # Catalog unavailable: fall back to the static candidate list.
+    reset_cursor_model_catalog()
     chain = build_fallback_chain("cursor", "composer-2.5")
-    assert len(chain) >= 4
-    assert chain[0]["model"] == "composer-2.5"
+    assert chain[0] == {"source": "cursor", "model": "composer-2.5", "cursor_params": []}
     assert chain[-1] == {"source": "opencode", "model": "kimi-k2.7-code", "cursor_params": []}
+    assert {"source": "cursor", "model": "grok-4.6", "cursor_params": []} in chain
 
     custom = build_fallback_chain(
         "cursor",
@@ -208,6 +242,20 @@ if __name__ == "__main__":
         cursor_params=[{"id": "fast", "value": "true"}],
     )
     assert custom[0]["cursor_params"] == [{"id": "fast", "value": "true"}]
+
+    # Catalog present: models the account does not expose are skipped.
+    import cursor_model_selection as cms
+
+    cms._CURSOR_CATALOG_CACHE = {"composer-2.5": {}, "grok-4.6": {}}
+    try:
+        filtered = build_fallback_chain("cursor", "composer-2.5")
+        assert {"source": "cursor", "model": "grok-4.5", "cursor_params": []} not in filtered
+        assert {"source": "cursor", "model": "grok-4.6", "cursor_params": []} in filtered
+        # An unknown primary is still attempted first.
+        unknown = build_fallback_chain("cursor", "some-new-model")
+        assert unknown[0]["model"] == "some-new-model"
+    finally:
+        reset_cursor_model_catalog()
 
     opencode_only = build_fallback_chain("opencode", "deepseek-v4-flash")
     assert opencode_only == [{"source": "opencode", "model": "deepseek-v4-flash", "cursor_params": []}]

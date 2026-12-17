@@ -94,8 +94,10 @@ def _emit_llm_routing(role: str, result: dict):
             fallback_used=result.get("fallback_used"),
             fallback_from=result.get("fallback_from"),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        # Routing telemetry must never break a job, but a silent failure hides
+        # a broken progress feed; log once per exception type.
+        print(f"[LLM Routing] progress event failed for role={role}: {exc}", flush=True)
 
 
 def _call_llm_attempt(
@@ -166,6 +168,10 @@ def call_llm_role(
         cursor_params = normalize_cursor_params(cfg.get("cursor_params"))
     else:
         cursor_params = normalize_cursor_params(cursor_params)
+    # cursor_params are retained in Model Config across source switches; they
+    # only mean anything to the Cursor backend.
+    if source != "cursor":
+        cursor_params = []
 
     chain = build_fallback_chain(source, model, cursor_params=cursor_params)
     errors = []

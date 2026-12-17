@@ -259,6 +259,7 @@ def load_session() -> dict:
     data.setdefault("model", defaults["model"])
     data.setdefault("effort", defaults["effort"])
     data.setdefault("max_tokens", defaults["max_tokens"])
+    data.setdefault("cursor_params", defaults["cursor_params"])
     data.setdefault("cursor_agent_id", "")
     data.setdefault("cursor_agent_model", "")
     data.setdefault("cursor_agent_params", [])
@@ -307,6 +308,7 @@ def reset_session(defaults: dict | None = None) -> dict:
         "model": settings["model"],
         "effort": settings["effort"],
         "max_tokens": settings["max_tokens"],
+        "cursor_params": settings["cursor_params"],
         "cursor_agent_id": "",
         "cursor_agent_model": "",
         "cursor_agent_params": [],
@@ -323,9 +325,10 @@ def discussion_defaults(overrides: dict | None = None) -> dict:
         "model": cfg["model"],
         "effort": cfg["effort"],
         "max_tokens": int(cfg["max_tokens"]),
+        "cursor_params": normalize_cursor_params(cfg.get("cursor_params")),
     }
     if isinstance(overrides, dict):
-        for key in ("source", "model", "effort", "max_tokens"):
+        for key in ("source", "model", "effort", "max_tokens", "cursor_params"):
             if overrides.get(key) is not None:
                 base[key] = overrides[key]
     return base
@@ -336,6 +339,7 @@ def normalize_discussion_settings(
     effort=None,
     max_tokens=None,
     source=None,
+    cursor_params=None,
     defaults: dict | None = None,
 ) -> dict:
     base = discussion_defaults(defaults)
@@ -344,6 +348,9 @@ def normalize_discussion_settings(
         "model": str(model if model is not None else base["model"]).strip() or base["model"],
         "effort": str(effort if effort is not None else base["effort"]).strip() or base["effort"],
         "max_tokens": int(max_tokens if max_tokens is not None else base["max_tokens"]),
+        "cursor_params": normalize_cursor_params(
+            cursor_params if cursor_params is not None else base.get("cursor_params")
+        ),
     }
 
 
@@ -373,6 +380,7 @@ def discussion_update_settings(
     if (
         settings["source"] != prior_settings["source"]
         or settings["model"] != prior_settings["model"]
+        or settings["cursor_params"] != prior_settings["cursor_params"]
     ):
         clear_cursor_conversation_session(session)
     session.update(settings)
@@ -591,7 +599,7 @@ def _call_discussion_llm(
 
     source = str(settings.get("source") or "opencode").strip().lower()
     model = settings["model"]
-    cursor_params = normalize_cursor_params(get_role_config("discussion").get("cursor_params"))
+    cursor_params = normalize_cursor_params(settings.get("cursor_params"))
     timeout = CFG.get_timeout("discussion_call", 240)
 
     if source != "cursor":
@@ -705,7 +713,7 @@ def _follow_up_planning_llm(
     thinking: str,
     max_tokens: int,
 ) -> dict:
-    cursor_params = normalize_cursor_params(get_role_config("discussion").get("cursor_params"))
+    cursor_params = normalize_cursor_params(settings.get("cursor_params"))
     can_continue = (
         str(settings.get("source") or "").strip().lower() == "cursor"
         and _can_continue_cursor_session(session, settings["model"], cursor_params)
@@ -853,7 +861,7 @@ def discussion_send_message(
 
     thinking = _normalize_effort(effort)
     context_hash = compute_discussion_context_hash(selected_entries, project, plan)
-    cursor_params = normalize_cursor_params(get_role_config("discussion").get("cursor_params"))
+    cursor_params = normalize_cursor_params(settings.get("cursor_params"))
     can_continue = (
         settings["source"] == "cursor"
         and _can_continue_cursor_session(session, model, cursor_params)

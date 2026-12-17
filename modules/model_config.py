@@ -216,7 +216,10 @@ def _normalize_role_entry(entry: dict | None, role: str) -> dict:
         "effort": effort,
         "max_tokens": max_tokens,
     }
-    if source == "cursor" and cursor_params:
+    # Keep cursor_params regardless of the current source: they are part of the
+    # user's saved selection, and dropping them makes a cursor -> opencode ->
+    # cursor round trip silently lose the chosen variant.
+    if cursor_params:
         out["cursor_params"] = cursor_params
     return out
 

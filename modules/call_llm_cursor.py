@@ -5,6 +5,7 @@ Cursor SDK chat-only LLM calls for Gen2 agent roles.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any
 
 from cfg import CFG
@@ -36,8 +37,10 @@ MODULE_METADATA = {
 }
 
 _AGENT_HANDLES: dict[str, Any] = {}
+_AGENT_HANDLES_LOCK = threading.Lock()
 _CURSOR_CLIENT: Any = None
 _CURSOR_CLIENT_WORKSPACE: str | None = None
+_CURSOR_CLIENT_LOCK = threading.Lock()
 
 
 def _planning_cwd() -> str:
@@ -52,35 +55,52 @@ def _get_cursor_client():
     global _CURSOR_CLIENT, _CURSOR_CLIENT_WORKSPACE
 
     workspace = _planning_cwd()
-    if _CURSOR_CLIENT is not None and _CURSOR_CLIENT_WORKSPACE == workspace:
-        return _CURSOR_CLIENT
+    with _CURSOR_CLIENT_LOCK:
+        if _CURSOR_CLIENT is not None and _CURSOR_CLIENT_WORKSPACE == workspace:
+            return _CURSOR_CLIENT
 
-    try:
-        from cursor_sdk import CursorClient
-    except ImportError:
-        return None
+        try:
+            from cursor_sdk import CursorClient
+        except ImportError:
+            return None
 
-    launcher = getattr(CursorClient, "launch_bridge", None)
-    if not callable(launcher):
-        return None
+        launcher = getattr(CursorClient, "launch_bridge", None)
+        if not callable(launcher):
+            return None
 
-    try:
-        launched = launcher(workspace=workspace)
-    except TypeError:
-        launched = launcher()
-    except Exception as exc:
-        print(f"[Cursor] launch_bridge failed: {exc}; using default client")
-        return None
+        try:
+            launched = launcher(workspace=workspace)
+        except TypeError:
+            launched = launcher()
+        except Exception as exc:
+            print(f"[Cursor] launch_bridge failed: {exc}; using default client")
+            return None
 
-    client = launched.__enter__() if hasattr(launched, "__enter__") else launched
-    _CURSOR_CLIENT = client
-    _CURSOR_CLIENT_WORKSPACE = workspace
-    return client
+        client = launched.__enter__() if hasattr(launched, "__enter__") else launched
+        _CURSOR_CLIENT = client
+        _CURSOR_CLIENT_WORKSPACE = workspace
+        return client
+
+
+def close_cursor_client() -> None:
+    """Release the cached bridge client, if one was launched."""
+    global _CURSOR_CLIENT, _CURSOR_CLIENT_WORKSPACE
+
+    with _CURSOR_CLIENT_LOCK:
+        client, _CURSOR_CLIENT, _CURSOR_CLIENT_WORKSPACE = _CURSOR_CLIENT, None, None
+
+    exit_fn = getattr(client, "__exit__", None)
+    if callable(exit_fn):
+        try:
+            exit_fn(None, None, None)
+        except Exception:
+            pass
 
 
 def forget_cached_agent_handle(agent_id) -> None:
     """Drop the in-process handle without closing so the next call can Agent.resume."""
-    _AGENT_HANDLES.pop(str(agent_id or "").strip(), None)
+    with _AGENT_HANDLES_LOCK:
+        _AGENT_HANDLES.pop(str(agent_id or "").strip(), None)
 
 
 def _messages_to_prompt(messages) -> str:
@@ -116,23 +136,32 @@ def _extract_cursor_text(result) -> str:
 
 
 def _is_cursor_param_error(exc: Exception) -> bool:
+    """
+    True only for genuine model-parameter rejections.
+
+    Deliberately narrow: a bare "fast" substring also appears in transient
+    capacity messages ("... try again fast"), and treating those as param
+    errors would retry identical payloads instead of letting llm_fallback
+    move to the next model.
+    """
     text = str(exc or "").lower()
     if not text:
         return False
 
     needles = (
-        "parameter",
+        "invalid parameters for registry model",
+        "invalid parameter",
+        "unknown parameter",
+        "unsupported parameter",
+        "parameter not supported",
+        "invalid model param",
         "model param",
-        "invalid param",
-        "unknown param",
-        "unsupported param",
-        "fast",
     )
     return any(needle in text for needle in needles)
 
 
-def _cursor_model_attempts(model_id: str, cursor_params=None):
-    runtime_params = apply_cursor_runtime_params(model_id, cursor_params)
+def _cursor_model_attempts(model_id: str, cursor_params=None, effort=None):
+    runtime_params = apply_cursor_runtime_params(model_id, cursor_params, effort)
     stripped_params = [
         item
         for item in normalize_cursor_params(cursor_params)
@@ -152,7 +181,7 @@ def _cursor_model_attempts(model_id: str, cursor_params=None):
     return attempts
 
 
-def _build_cursor_model(model, cursor_params=None, *, force_params=None):
+def _build_cursor_model(model, cursor_params=None, *, force_params=None, effort=None):
     selection = parse_model_selection(model, cursor_params)
     model_id = selection["id"]
 
@@ -179,8 +208,8 @@ def _build_cursor_model(model, cursor_params=None, *, force_params=None):
             params,
         )
 
-    params = apply_cursor_runtime_params(model_id, selection.get("params"))
-    return build_cursor_model_value(model_id, selection.get("params")), params
+    params = apply_cursor_runtime_params(model_id, selection.get("params"), effort)
+    return build_cursor_model_value(model_id, selection.get("params"), effort), params
 
 
 def _cursor_api_key() -> str:
@@ -266,23 +295,24 @@ def _send_agent_message(agent, message: str):
     return text
 
 
-def _resolve_cursor_model(model, cursor_params=None, *, force_params=None):
+def _resolve_cursor_model(model, cursor_params=None, *, force_params=None, effort=None):
     selection = parse_model_selection(model, cursor_params)
     model_id = selection["id"]
     model_value, used_params = _build_cursor_model(
         model_id,
         selection.get("params"),
         force_params=force_params,
+        effort=effort,
     )
     return model_id, model_value, used_params
 
 
-def _run_with_model_param_attempts(model, cursor_params, runner):
+def _run_with_model_param_attempts(model, cursor_params, runner, effort=None):
     selection = parse_model_selection(model, cursor_params)
     model_id = selection["id"]
     errors = []
 
-    for params in _cursor_model_attempts(model_id, selection.get("params")):
+    for params in _cursor_model_attempts(model_id, selection.get("params"), effort):
         try:
             return runner(model_id, params)
         except Exception as exc:
@@ -301,19 +331,22 @@ def _register_agent_handle(agent) -> str:
     agent_id = str(getattr(agent, "agent_id", "") or getattr(agent, "agentId", "") or "").strip()
     if not agent_id:
         raise RuntimeError("Cursor SDK agent did not return an agent id")
-    _AGENT_HANDLES[agent_id] = agent
+    with _AGENT_HANDLES_LOCK:
+        _AGENT_HANDLES[agent_id] = agent
     return agent_id
 
 
 def _get_cached_agent(agent_id: str):
-    return _AGENT_HANDLES.get(str(agent_id or "").strip())
+    with _AGENT_HANDLES_LOCK:
+        return _AGENT_HANDLES.get(str(agent_id or "").strip())
 
 
 def _close_agent_handle(agent_id: str) -> None:
     agent_id = str(agent_id or "").strip()
     if not agent_id:
         return
-    agent = _AGENT_HANDLES.pop(agent_id, None)
+    with _AGENT_HANDLES_LOCK:
+        agent = _AGENT_HANDLES.pop(agent_id, None)
     if agent is None:
         return
     close = getattr(agent, "close", None)
@@ -343,7 +376,10 @@ def bootstrap_cursor_conversation(
     timeout=None,
     cursor_params=None,
 ):
-    del thinking, max_tokens, timeout
+    # The Cursor SDK exposes no per-run output-token cap or call timeout, so
+    # max_tokens/timeout are accepted for interface parity and ignored.
+    del max_tokens, timeout
+    effort = normalize_effort(thinking)
 
     prompt = _messages_to_prompt(messages)
     if not prompt:
@@ -357,6 +393,7 @@ def bootstrap_cursor_conversation(
             model_id,
             cursor_params,
             force_params=params,
+            effort=effort,
         )
 
         options = _build_agent_options(model_value, api_key, cwd)
@@ -365,7 +402,7 @@ def bootstrap_cursor_conversation(
         text = _send_agent_message(agent, prompt)
         return _cursor_response_dict(text, resolved_id, used_params, agent_id=agent_id)
 
-    return _run_with_model_param_attempts(model, cursor_params, _bootstrap)
+    return _run_with_model_param_attempts(model, cursor_params, _bootstrap, effort=effort)
 
 
 def continue_cursor_conversation(
@@ -377,7 +414,8 @@ def continue_cursor_conversation(
     timeout=None,
     cursor_params=None,
 ):
-    del thinking, max_tokens, timeout
+    del max_tokens, timeout
+    effort = normalize_effort(thinking)
 
     agent_id = str(agent_id or "").strip()
     message = str(message or "").strip()
@@ -394,12 +432,13 @@ def continue_cursor_conversation(
             model_id,
             cursor_params,
             force_params=params,
+            effort=effort,
         )
         agent = _get_or_resume_agent(agent_id, model_value, api_key, cwd)
         text = _send_agent_message(agent, message)
         return _cursor_response_dict(text, resolved_id, used_params, agent_id=agent_id)
 
-    return _run_with_model_param_attempts(model, cursor_params, _continue)
+    return _run_with_model_param_attempts(model, cursor_params, _continue, effort=effort)
 
 
 def close_cursor_conversation(agent_id) -> None:
@@ -428,15 +467,16 @@ def call_llm_cursor(
     effort = normalize_effort(thinking)
 
     result = None
-    used_params = apply_cursor_runtime_params(model_id, selection.get("params"))
+    used_params = apply_cursor_runtime_params(model_id, selection.get("params"), effort)
     errors = []
 
-    for params in _cursor_model_attempts(model_id, selection.get("params")):
+    for params in _cursor_model_attempts(model_id, selection.get("params"), effort):
         try:
             model_value, used_params = _build_cursor_model(
                 model_id,
                 selection.get("params"),
                 force_params=params,
+                effort=effort,
             )
             result = _run_cursor_prompt(prompt, model_value, api_key, cwd)
             break
@@ -461,7 +501,19 @@ def call_llm_cursor(
         "source": "cursor",
         "model": model_id,
         "cursor_params": used_params,
+        "effort": effort,
+        "effort_applied": _effort_was_applied(model_id, used_params),
     }
+
+
+def _effort_was_applied(model_id: str, used_params) -> bool:
+    """True when a reasoning parameter for the model actually reached the SDK."""
+    from cursor_model_selection import EFFORT_PARAM_IDS
+
+    for item in normalize_cursor_params(used_params):
+        if str(item.get("id") or "").strip().lower() in EFFORT_PARAM_IDS:
+            return True
+    return False
 
 
 if __name__ == "__main__":
