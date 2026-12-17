@@ -61,7 +61,14 @@ def validate_block_table(source: str, block_table: list[dict]) -> list[dict]:
             )
 
     return block_table
-def edit_file(path, edit_fns, code_type=None):
+def edit_file(
+    path,
+    edit_fns=None,
+    code_type=None,
+    ops=None,
+    baseline_cache=None,
+    allow_symbol_removal=False,
+):
     success, result = read_file(path)
     if not success:
         return {
@@ -78,9 +85,23 @@ def edit_file(path, edit_fns, code_type=None):
     if code_type is None:
         code_type = infer_code_type(path, source)
         
+    if edit_fns is None:
+        edit_fns = []
+    if ops is None:
+        ops = []
+    if not edit_fns and not ops:
+        return {
+            "success": False,
+            "path": path,
+            "original_source": source,
+            "reconstructed_source": None,
+            "mutation_log": [],
+            "reason": "No edit_fn/edit_fns or ops provided.",
+        }
+
     block_table = build_block_table(source, path, code_type, 10, 1)
     block_table = validate_block_table(source, block_table)
-    trans_res = edit_transaction(source, block_table, edit_fns)
+    trans_res = edit_transaction(source, block_table, edit_fns, ops=ops)
     if not trans_res["success"]:
         return {
             "success": False,
@@ -88,14 +109,27 @@ def edit_file(path, edit_fns, code_type=None):
             "original_source": source,
             "reconstructed_source": None,
             "mutation_log": trans_res.get("mutation_log", []),
-            "reason": "Edit transaction failed: " + "; ".join(trans_res.get("errors", []))
+            "reason": trans_res.get("error")
+            or (
+                "Edit transaction failed: "
+                + "; ".join(str(e) for e in trans_res.get("errors", []))
+            ),
         }
         
     reconstructed = trans_res["reconstructed_source"]
     mutation_log = trans_res["mutation_log"]
     
     c_type = str(code_type).lower() if code_type else "py"
-    verify_res = verify_edit(path, source, reconstructed, mutation_log, code_type=c_type)
+    verify_res = verify_edit(
+        path,
+        source,
+        reconstructed,
+        mutation_log,
+        code_type=c_type,
+        baseline_cache=baseline_cache,
+        block_table=block_table,
+        allow_symbol_removal=allow_symbol_removal,
+    )
     if not verify_res["approved"]:
         repair_attempt = 0
         content = reconstructed
@@ -124,6 +158,9 @@ def edit_file(path, edit_fns, code_type=None):
                 mutation_log=[],
                 code_type=c_type,
                 use_llm=False,
+                baseline_cache=baseline_cache,
+                block_table=block_table,
+                allow_symbol_removal=allow_symbol_removal,
             )
     
             if verify_res.get("approved"):

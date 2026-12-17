@@ -548,15 +548,28 @@ def execute_api_call(
             if isinstance(payload.get("edit_fn"), str):
                 edit_fns.append(payload.get("edit_fn"))
 
-            if not path or not edit_fns:
-                result["error"] = "Missing path or edit_fn/edit_fns in /edit payload"
+            ops = payload.get("ops")
+            if ops is not None and not isinstance(ops, list):
+                result["error"] = "/edit payload.ops must be a list"
+                return result
+
+            has_ops = isinstance(ops, list) and len(ops) > 0
+            if not path or (not edit_fns and not has_ops):
+                result["error"] = "Missing path or edit_fn/edit_fns/ops in /edit payload"
                 return result
 
             pre_content = snapshot_pre_content(path, read_cache)
 
+            baseline_cache = getattr(run_state, "checker_baseline_cache", None)
+
             _progress_substep(batch_id, step_index, call, "verifying", "running", path)
             try:
-                edit_res = edit_file(path, edit_fns)
+                edit_res = edit_file(
+                    path,
+                    edit_fns,
+                    ops=ops if has_ops else None,
+                    baseline_cache=baseline_cache,
+                )
             except Exception as e:
                 tb = traceback.format_exc()
             

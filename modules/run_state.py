@@ -40,6 +40,7 @@ class RunState:
         self.completed = False
         self.success = None
         self.scratchpad_snapshot = ""
+        self.checker_baseline_cache = {}
 
     def add_call(self, call, status="", output=None):
         record = {

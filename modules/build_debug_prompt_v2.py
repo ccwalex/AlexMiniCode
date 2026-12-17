@@ -345,35 +345,43 @@ Payload:
 
 Use for structured modify-in-place edits to existing files.
 
-Payload:
+Payload (either form):
 {{
   "path": "relative/path",
   "edit_fn": "def edit(code):\\n    ...\\n    return code"
 }}
+or
+{{
+  "path": "relative/path",
+  "ops": [{{"op":"replace_text","block":"meth_1","old":"a","new":"b","all":false}}]
+}}
 
-The edit_fn receives a CodeEdit object.
+edit_fn receives a CodeEdit object. ops is declarative (no embedded Python).
 
 Correct edit_fn pattern:
 
 def edit(code):
-    for block in code.blocks():
-        text = code.get(block["id"])
-        if "old_text" in text:
-            code.replace_text(block["id"], "old_text", "new_text", all=True)
+    text = code.get("meth_1")
+    if "old_text" in text:
+        code.replace_text("meth_1", "old_text", "new_text", all=False)
     return code
 
 Rules for /edit:
 - Do not assume block["content"] exists.
 - Use code.get(block["id"]) to inspect a block.
-- Use code.replace_text, code.replace, code.insert_before, code.insert_after, code.append_inside, or code.delete.
+- Prefer method/function block ids; use replace_lines with absolute file lines from <code_table> for multi-line edits.
+- code.replace(block_id, content) is leaf-only (no child blocks); module/class-scale → /write.
+- After one failed /edit, switch edit_fn↔ops or use /write; never retry identical payload.
 - Select block IDs from block tables provided in context.
 - If no relevant block table/content is available, use /read first.
 
 Valid methods:
     - code.blocks() -> list of blocks
     - code.get(block_id) -> exact block text
-    - code.replace(block_id, content)
+    - code.replace(block_id, content)  # leaf blocks only
     - code.replace_text(block_id, old, new, all=True)
+    - code.replace_lines(block_id, start_line, end_line, new_text)
+    - code.delete_lines(block_id, start_line, end_line)
     - code.insert_before(block_id, text)
     - code.insert_after(block_id, text)
     - code.append_inside(block_id, text)
@@ -382,8 +390,7 @@ Valid methods:
     Important:
     - insert_before/insert_after/append_inside/delete take a block_id, not raw text.
     - insert_before/insert_after do not accept all=True.
-    - For string replacement inside a block, use replace_text(block_id, old, new, all=True).
-    - If changes are large, use write instead of edit
+    - If changes are large, use /write instead of /edit.
 4. /shell
 
 Use for execution or inspection only.

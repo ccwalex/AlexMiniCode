@@ -24,7 +24,8 @@ def func2():
     edit_fn = '''
 def edit(code):
     for block in code.blocks():
-        if "func1" in block["content"]:
+        text = code.get(block["id"])
+        if "func1" in text:
             code.replace_text(block["id"], "Hello", "Goodbye", False)
     return code
 '''

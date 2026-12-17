@@ -1,3 +1,5 @@
+from collections import Counter
+
 MODULE_METADATA = {
     "name": "deterministic_code_checker",
     "type": "function",
@@ -36,6 +38,54 @@ def _serialize_findings(result):
         elif isinstance(finding, dict):
             serialized.append(finding)
     return serialized
+
+
+def _finding_key(finding):
+    if isinstance(finding, dict):
+        return (
+            str(finding.get("code", "")),
+            str(finding.get("message", "")),
+            str(finding.get("rule_id", "")),
+        )
+    return (str(finding), "", "")
+
+
+def diff_findings(baseline_findings, current_findings):
+    """
+  Return findings present in current_findings whose (code, message, rule_id)
+  multiset count exceeds baseline_findings. Line/col are intentionally excluded.
+    """
+    baseline = baseline_findings if isinstance(baseline_findings, list) else []
+    current = current_findings if isinstance(current_findings, list) else []
+
+    baseline_counts = Counter(_finding_key(f) for f in baseline)
+    seen_counts = Counter()
+    new_findings = []
+
+    for finding in current:
+        key = _finding_key(finding)
+        seen_counts[key] += 1
+        if seen_counts[key] > baseline_counts.get(key, 0):
+            new_findings.append(finding)
+
+    return new_findings
+
+
+def _finding_severity(finding):
+    if not isinstance(finding, dict):
+        return "error"
+    severity = finding.get("severity", "error")
+    return str(severity).lower()
+
+
+def classify_new_findings(new_findings):
+    has_error = any(_finding_severity(f) == "error" for f in new_findings)
+    has_uncovered = any(_finding_severity(f) == "uncovered" for f in new_findings)
+    if has_error:
+        return "error"
+    if has_uncovered:
+        return "uncovered"
+    return "ok"
 
 
 def _format_checker_reason(status, findings):
@@ -125,6 +175,64 @@ def deterministic_code_check(path, content):
     )
 
 
+def deterministic_code_check_against_baseline(path, content, baseline_findings):
+    """
+    Run python_checker on content and approve/reject based only on findings
+    that are new relative to baseline_findings (multiset diff).
+    """
+    if not isinstance(path, str) or not path.strip():
+        return _reject("error", "Path must be a non-empty string.", [])
+
+    if not isinstance(content, str) or not content.strip():
+        return _reject("error", "Content must be a non-empty string.", [])
+
+    if not path.endswith(".py"):
+        return _approve("skipped", "Non-Python file; deterministic checker skipped.", [])
+
+    checks = ["python_checker"]
+    try:
+        check_source = _get_check_source()
+    except ImportError as exc:
+        return _reject("uncovered", str(exc), checks, escalate=True)
+
+    result = check_source(content, path=path, ruff=True)
+    findings = _serialize_findings(result)
+    new_findings = diff_findings(baseline_findings or [], findings)
+    status = classify_new_findings(new_findings)
+
+    if status == "error":
+        return _reject(
+            "error",
+            _format_checker_reason(status, new_findings),
+            checks,
+            findings=new_findings,
+        )
+
+    if status == "uncovered":
+        return _reject(
+            "uncovered",
+            _format_checker_reason(status, new_findings),
+            checks,
+            findings=new_findings,
+            escalate=True,
+        )
+
+    if baseline_findings and findings and not new_findings:
+        reason = (
+            "Passed deterministic content verification "
+            "(all uncovered findings pre-existing in original source)."
+        )
+    else:
+        reason = "Passed python_checker."
+
+    return _approve(
+        "ok",
+        reason,
+        checks,
+        findings=findings,
+    )
+
+
 if __name__ == "__main__":
     import sys
     from unittest.mock import patch
@@ -158,6 +266,13 @@ if __name__ == "__main__":
             "uncovered",
             [{"line": 3, "code": "UNCOVERED_CALL", "message": "unknown API"}],
         )
+
+    baseline = [{"code": "UNKNOWN_NATURE", "message": "old", "rule_id": "r1", "severity": "uncovered"}]
+    current = [
+        {"code": "UNKNOWN_NATURE", "message": "old", "rule_id": "r1", "severity": "uncovered"},
+        {"code": "UNKNOWN_NATURE", "message": "old", "rule_id": "r1", "severity": "uncovered"},
+    ]
+    assert len(diff_findings(baseline, current)) == 1, diff_findings(baseline, current)
 
     with patch.object(_self, "_get_check_source", return_value=_fake_ok):
         ok = deterministic_code_check("code/modules/example.py", valid_module)

@@ -386,20 +386,46 @@ def validate_call(call, index):
         _require_str(payload, "content", index, url)
 
     elif url == "/edit":
+        from apply_declarative_edit_ops import validate_edit_op
+
         _require_str(payload, "path", index, url)
         edit_fns = payload.get("edit_fns")
         edit_fn = payload.get("edit_fn")
+        ops = payload.get("ops")
+
+        has_ops = isinstance(ops, list) and len(ops) > 0
+        if ops is not None and not isinstance(ops, list):
+            raise ValueError(f"call {index} /edit payload.ops must be a list")
+
+        has_edit_fn = False
 
         if isinstance(edit_fns, list):
-            if not edit_fns or not all(isinstance(fn, str) and fn.strip() for fn in edit_fns):
-                raise ValueError(f"call {index} /edit payload.edit_fns must be a non-empty list of strings")
-            for fn in edit_fns:
-                if "def edit(" not in fn:
-                    raise ValueError(f"call {index} /edit payload.edit_fns entries must define def edit(code):")
-        else:
-            _require_str(payload, "edit_fn", index, url)
+            if edit_fns:
+                if not all(isinstance(fn, str) and fn.strip() for fn in edit_fns):
+                    raise ValueError(
+                        f"call {index} /edit payload.edit_fns must be a list of strings"
+                    )
+                for fn in edit_fns:
+                    if "def edit(" not in fn:
+                        raise ValueError(
+                            f"call {index} /edit payload.edit_fns entries must define def edit(code):"
+                        )
+                has_edit_fn = True
+        elif isinstance(edit_fn, str) and edit_fn.strip():
             if "def edit(" not in edit_fn:
-                raise ValueError(f"call {index} /edit payload.edit_fn must define def edit(code):")
+                raise ValueError(
+                    f"call {index} /edit payload.edit_fn must define def edit(code):"
+                )
+            has_edit_fn = True
+
+        if has_ops:
+            for op_index, op in enumerate(ops):
+                validate_edit_op(op, index=op_index)
+
+        if not has_edit_fn and not has_ops:
+            raise ValueError(
+                f"call {index} /edit requires payload.edit_fn, edit_fns, and/or ops"
+            )
 
     elif url == "/shell":
         _require_str(payload, "cmd", index, url)

@@ -44,7 +44,7 @@ def func2():
         {"url": "/edit", "payload": {"path": "test.py", "edit_fn": "def edit2(code): return code"}}
     ]
     grouped = group_edit_calls(api_calls)
-    assert len(grouped["test.py"]) == 2, "group_edit_calls failed to group properly"
+    assert len(grouped["test.py"]["edit_fns"]) == 2, "group_edit_calls failed to group properly"
     
     try:
         group_edit_calls([{"url": "/edit", "payload": {"path": "test.py"}}])

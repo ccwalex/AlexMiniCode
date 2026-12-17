@@ -1,209 +1,3 @@
-"""
-MODULE_METADATA = {
-    "name": "CodeEdit",
-    "type": "class",
-    "description": "Dependency-free structured edit core operating on source string and block table.",
-    "functions": [
-        {"name": "__init__", "inputs": {"source": "str", "block_table": "list[dict]"}, "outputs": "None"},
-        {"name": "blocks", "inputs": {}, "outputs": "list[dict]"},
-        {"name": "get", "inputs": {"block_id": "str"}, "outputs": "str"},
-        {"name": "replace", "inputs": {"block_id": "str", "content": "str"}, "outputs": "None"},
-        {"name": "replace_text", "inputs": {"block_id": "str", "old": "str", "new": "str", "all": "bool"}, "outputs": "None"},
-        {"name": "insert_before", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
-        {"name": "insert_after", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
-        {"name": "append_inside", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
-        {"name": "delete", "inputs": {"block_id": "str"}, "outputs": "None"},
-        {"name": "reconstruct", "inputs": {}, "outputs": "str"}
-    ]
-}
-
-import copy
-
-class CodeEdit:
-    def __init__(self, source: str, block_table: list[dict]):
-        self.original_source = source
-        self.current_source = source
-        self._block_table = copy.deepcopy(block_table)
-        self.mutation_log = []
-        
-        self.spans = {}
-        lines = source.splitlines(keepends=True)
-        line_count = len(lines)
-        seen_ids = set()
-        
-        for block in self._block_table:
-            block_id = block.get("id")
-            start_line_raw = block.get("start_line")
-            end_line_raw = block.get("end_line")
-        
-            if not block_id:
-                raise ValueError(f"Block table entry missing id: {block}")
-        
-            if block_id in seen_ids:
-                raise ValueError(f"Duplicate block id in block table: {block_id}")
-        
-            seen_ids.add(block_id)
-        
-            try:
-                start_line = int(start_line_raw) - 1
-                end_line = int(end_line_raw) - 1
-            except Exception:
-                raise ValueError(
-                    f"Invalid line numbers for block {block_id}: "
-                    f"start_line={start_line_raw}, end_line={end_line_raw}"
-                )
-        
-            if start_line < 0 or end_line < 0:
-                raise ValueError(
-                    f"Invalid negative/zero line range for block {block_id}: "
-                    f"start_line={start_line_raw}, end_line={end_line_raw}"
-                )
-        
-            if start_line > end_line:
-                raise ValueError(
-                    f"Invalid reversed line range for block {block_id}: "
-                    f"start_line={start_line_raw}, end_line={end_line_raw}"
-                )
-        
-            if end_line >= line_count:
-                raise ValueError(
-                    f"Block {block_id} line range exceeds source length: "
-                    f"start_line={start_line_raw}, end_line={end_line_raw}, "
-                    f"source_line_count={line_count}"
-                )
-        
-            start_idx = sum(len(lines[i]) for i in range(start_line))
-            end_idx = start_idx + sum(len(lines[i]) for i in range(start_line, end_line + 1))
-        
-            self.spans[block_id] = {
-                "start": start_idx,
-                "end": end_idx,
-                "deleted": False,
-            }
-
-    def blocks(self):
-        return copy.deepcopy(self._block_table)
-
-    def _check_valid(self, block_id: str):
-        if block_id not in self.spans:
-            raise ValueError(f"Unknown block_id: {block_id}")
-        if self.spans[block_id]["deleted"]:
-            raise ValueError(f"Block {block_id} already deleted")
-
-    def _apply_mutation(self, action: str, block_id: str, edit_start: int, edit_end: int, content: str):
-        delta = len(content) - (edit_end - edit_start)
-        self.current_source = self.current_source[:edit_start] + content + self.current_source[edit_end:]
-        
-        for bid, span in self.spans.items():
-            if span["deleted"]:
-                continue
-            
-            if span["start"] >= edit_end:
-                span["start"] += delta
-                span["end"] += delta
-            elif span["start"] <= edit_start and span["end"] >= edit_end:
-                span["end"] += delta
-            elif span["end"] <= edit_start:
-                pass
-            else:
-                if action in ("replace", "delete") and bid == block_id:
-                    span["end"] += delta
-                else:
-                    raise ValueError(f"Overlapping mutation conflict for block {bid}")
-                    
-        self.mutation_log.append({
-            "action": action,
-            "block_id": block_id,
-            "edit_start": edit_start,
-            "edit_end": edit_end,
-            "content": content,
-            "delta": delta
-        })
-
-    def get(self, block_id: str) -> str:
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        return self.current_source[span["start"]:span["end"]]
-
-    def replace(self, block_id: str, content: str):
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        self._apply_mutation("replace", block_id, span["start"], span["end"], content)
-    def replace_text(self, block_id: str, old: str, new: str, all: bool = True):
-        self._check_valid(block_id)
-    
-        if not isinstance(old, str) or old == "":
-            raise ValueError("old text must be a non-empty string")
-    
-        if not isinstance(new, str):
-            new = str(new)
-    
-        span = self.spans[block_id]
-        block_start = span["start"]
-        block_end = span["end"]
-        block_text = self.current_source[block_start:block_end]
-    
-        if old not in block_text:
-            raise ValueError(f"Old text '{old}' not found in block {block_id}")
-    
-        count = block_text.count(old)
-    
-        if not all and count > 1:
-            raise ValueError(
-                f"Old text '{old}' appears multiple times in block {block_id} and all=False"
-            )
-    
-        # Collect relative positions first.
-        positions = []
-    
-        if all:
-            search_start = 0
-            while True:
-                idx = block_text.find(old, search_start)
-                if idx == -1:
-                    break
-                positions.append(idx)
-                search_start = idx + len(old)
-        else:
-            positions.append(block_text.find(old))
-    
-        # Apply from right to left so offsets remain valid.
-        for rel_idx in reversed(positions):
-            edit_start = block_start + rel_idx
-            edit_end = edit_start + len(old)
-    
-            self._apply_mutation(
-                "replace_text",
-                block_id,
-                edit_start,
-                edit_end,
-                new,
-            )
-    def insert_before(self, block_id: str, text: str):
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        self._apply_mutation("insert_before", block_id, span["start"], span["start"], text)
-
-    def insert_after(self, block_id: str, text: str):
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        self._apply_mutation("insert_after", block_id, span["end"], span["end"], text)
-
-    def append_inside(self, block_id: str, text: str):
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        self._apply_mutation("append_inside", block_id, span["end"], span["end"], text)
-
-    def delete(self, block_id: str):
-        self._check_valid(block_id)
-        span = self.spans[block_id]
-        self._apply_mutation("delete", block_id, span["start"], span["end"], "")
-        self.spans[block_id]["deleted"] = True
-
-    def reconstruct(self) -> str:
-        return self.current_source
-
-"""
 MODULE_METADATA = {
     "name": "CodeEdit",
     "type": "class",
@@ -214,6 +8,8 @@ MODULE_METADATA = {
         {"name": "get", "inputs": {"block_id": "str"}, "outputs": "str"},
         {"name": "replace", "inputs": {"block_id": "str", "content": "str"}, "outputs": "None"},
         {"name": "replace_text", "inputs": {"block_id": "str", "old": "str", "new": "str", "all": "bool"}, "outputs": "None"},
+        {"name": "replace_lines", "inputs": {"block_id": "str", "start_line": "int", "end_line": "int", "new_text": "str"}, "outputs": "None"},
+        {"name": "delete_lines", "inputs": {"block_id": "str", "start_line": "int", "end_line": "int"}, "outputs": "None"},
         {"name": "insert_before", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
         {"name": "insert_after", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
         {"name": "append_inside", "inputs": {"block_id": "str", "text": "str"}, "outputs": "None"},
@@ -298,6 +94,31 @@ class CodeEdit:
             new=new,
             all=bool(all),
         )
+
+    def replace_lines(self, block_id: str, start_line: int, end_line: int, new_text: str = ""):
+        if not isinstance(new_text, str):
+            new_text = str(new_text)
+
+        start_line = int(start_line)
+        end_line = int(end_line)
+
+        if start_line > end_line:
+            raise ValueError(
+                f"Invalid line range for block {block_id}: "
+                f"start_line={start_line} > end_line={end_line}"
+            )
+
+        self._validate_line_range_op(block_id, start_line, end_line)
+        self._record_op(
+            action="replace_lines",
+            block_id=block_id,
+            start_line=start_line,
+            end_line=end_line,
+            text=new_text,
+        )
+
+    def delete_lines(self, block_id: str, start_line: int, end_line: int):
+        self.replace_lines(block_id, start_line, end_line, "")
 
     def insert_before(self, block_id: str, text: str):
         self._record_op(
@@ -553,8 +374,130 @@ class CodeEdit:
     # Operation application
     # ------------------------------------------------------------------
 
+    def _innermost_block_for_line_range(self, start_line, end_line):
+        candidates = []
+
+        for block in self._blocks:
+            b_start = int(block["start_line"])
+            b_end = int(block["end_line"])
+            if b_start <= start_line and b_end >= end_line:
+                candidates.append(block)
+
+        if not candidates:
+            return None
+
+        candidates.sort(
+            key=lambda b: (
+                int(b["end_line"]) - int(b["start_line"]),
+                -int(b.get("depth", 0) or 0),
+                int(b["start_line"]),
+            )
+        )
+        return candidates[0]
+
+    def _validate_line_range_op(self, block_id, start_line, end_line):
+        innermost = self._innermost_block_for_line_range(start_line, end_line)
+        if innermost is None:
+            raise ValueError(
+                f"No block contains file lines {start_line}-{end_line}"
+            )
+
+        if innermost["id"] != block_id:
+            raise ValueError(
+                f"lines {start_line}-{end_line} are inside child block "
+                f"{innermost['id']}; target {innermost['id']} instead."
+            )
+
+        block = self._block_by_id[block_id]
+        b_start = int(block["start_line"])
+        b_end = int(block["end_line"])
+
+        if start_line < b_start or end_line > b_end:
+            raise ValueError(
+                f"Line range {start_line}-{end_line} exceeds block {block_id} "
+                f"range {b_start}-{b_end}"
+            )
+
+        for child_id in block.get("children", []):
+            child = self._block_by_id[child_id]
+            c_start = int(child["start_line"])
+            c_end = int(child["end_line"])
+
+            overlaps = not (end_line < c_start or start_line > c_end)
+            fully_inside_child = c_start <= start_line and c_end >= end_line
+            if overlaps and not fully_inside_child:
+                raise ValueError(
+                    f"Line range {start_line}-{end_line} overlaps child block "
+                    f"{child_id} ({c_start}-{c_end}); target a smaller block "
+                    f"or narrow the line range."
+                )
+
+    def _assert_replace_allowed(self, block_id):
+        if block_id in (self.SOURCE_ROOT_ID, "mod_1"):
+            raise ValueError(
+                f"replace() on block '{block_id}' is not allowed; "
+                f"use /write for whole-file rewrites, or target a smaller block id."
+            )
+
+        block = self._block_by_id.get(block_id)
+        if block is None:
+            return
+
+        children = block.get("children") or []
+        if children:
+            count = len(children)
+            raise ValueError(
+                f"replace() on block '{block_id}' would discard edits to its "
+                f"{count} child block(s); use replace_lines for targeted changes, "
+                f"or /write for a full-file rewrite."
+            )
+
+    def _replace_text_not_found_message(self, block_id, content, old):
+        block = self._block_by_id.get(block_id, {})
+        block_start_line = int(block.get("start_line", 1))
+
+        needle_lines = old.splitlines()
+        needle = needle_lines[0] if needle_lines else old
+        needle_stripped = needle.strip()
+
+        lines = content.splitlines()
+        best_idx = None
+        best_reason = None
+
+        for idx, line in enumerate(lines):
+            if needle and needle in line:
+                best_idx = idx
+                if line != needle and needle_stripped == line.strip():
+                    best_reason = "leading whitespace differs"
+                break
+            if needle_stripped and needle_stripped == line.strip():
+                best_idx = idx
+                best_reason = "leading whitespace differs"
+                break
+            line_stripped = line.strip()
+            if needle_stripped and line_stripped.startswith("x =") and "x =" in needle_stripped:
+                best_idx = idx
+                best_reason = "similar line differs in value"
+
+        if best_idx is None:
+            preview = old if len(old) <= 80 else old[:80] + "..."
+            return f"Old text '{preview}' not found in block {block_id}"
+
+        file_line = block_start_line + best_idx
+        matched = lines[best_idx]
+        snippet = matched if len(matched) <= 120 else matched[:120] + "..."
+        hint = f" ({best_reason})" if best_reason else ""
+        return (
+            f"Old text not found in block {block_id}. Closest match at file "
+            f"line {file_line}: {snippet!r}{hint}. Use "
+            f"replace_lines({block_id}, {file_line}, {file_line}, new_text) instead."
+        )
+
     def _record_op(self, action, block_id, **kwargs):
         self._check_valid(block_id)
+
+        if action == "replace":
+            self._assert_replace_allowed(block_id)
 
         op = {
             "order": self._op_counter,
@@ -602,7 +545,7 @@ class CodeEdit:
 
                 if old not in content:
                     raise ValueError(
-                        f"Old text '{old}' not found in block {block_id}"
+                        self._replace_text_not_found_message(block_id, content, old)
                     )
 
                 if not replace_all and content.count(old) > 1:
@@ -634,20 +577,52 @@ class CodeEdit:
                     text = str(text)
                 content = content + text
 
+            elif action == "replace_lines":
+                start_line = int(op["start_line"])
+                end_line = int(op["end_line"])
+                new_text = op.get("text", "")
+                if not isinstance(new_text, str):
+                    new_text = str(new_text)
+
+                block = self._block_by_id[block_id]
+                block_start = int(block["start_line"])
+                rel_start = start_line - block_start
+                rel_end = end_line - block_start
+
+                lines = content.splitlines(keepends=True)
+                if rel_start < 0 or rel_end >= len(lines):
+                    raise ValueError(
+                        f"Line range {start_line}-{end_line} is outside rendered "
+                        f"content for block {block_id}"
+                    )
+
+                replacement = new_text.splitlines(keepends=True)
+                if new_text and not new_text.endswith("\n") and replacement:
+                    last = replacement[-1]
+                    if not last.endswith("\n"):
+                        replacement[-1] = last
+
+                content = "".join(lines[:rel_start] + replacement + lines[rel_end + 1 :])
+
             elif action == "delete":
                 content = ""
 
             else:
                 raise ValueError(f"Unknown edit action: {action}")
 
-            logs.append({
+            log_entry = {
                 "action": action,
                 "block_id": block_id,
                 "order": op.get("order"),
                 "before_len": before_len,
                 "after_len": len(content),
                 "delta": len(content) - before_len,
-            })
+            }
+            if action in ("replace_lines", "delete_lines"):
+                log_entry["start_line"] = int(op.get("start_line"))
+                log_entry["end_line"] = int(op.get("end_line"))
+
+            logs.append(log_entry)
 
         return content, logs
 

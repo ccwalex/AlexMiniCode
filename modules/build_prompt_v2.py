@@ -60,13 +60,19 @@ def _build_compact_child_endpoints_block(allowed, loop="main", role=None):
     if _include_endpoint(allowed, "/edit"):
         parts.append(
             f'{index}. /edit\n'
-            '{"path","edit_fn"} Modify a file in place. edit_fn is a Python function string:\n'
-            'def edit(code):\n    code.replace_text(id, "old", "new", all=True)\n    return code\n'
-            "Methods: blocks(); get(id); replace(id,content); replace_text(id,old,new,all=True); "
-            "insert_before(id,text); insert_after(id,text); append_inside(id,text); delete(id). "
-            "insert_*/append/delete take a block id; all=True only on replace_text. "
-            "Block ids come from <code_table>; /read the file first if it has none; "
-            "check text with code.get(id) before replacing."
+            '{"path","edit_fn"} or {"path","ops":[...]} Modify in place. '
+            "edit_fn = Python function string:\n"
+            'def edit(code):\n    text = code.get("meth_1")\n    code.replace_text("meth_1", "old", "new", all=False)\n    return code\n'
+            "ops = declarative list (no embedded Python), e.g. "
+            '[{"op":"replace_lines","block":"meth_1","start":10,"end":12,"text":"..."},'
+            '{"op":"replace_text","block":"meth_1","old":"x","new":"y","all":false}]. '
+            "Methods: blocks(); get(id); replace(id,content) leaf-only; "
+            "replace_text(id,old,new,all); replace_lines(id,start,end,text); delete_lines(id,start,end); "
+            "insert_before/after(id,text); append_inside(id,text); delete(id). "
+            "Use absolute file line numbers from <code_table> for line ops; prefer method/function blocks. "
+            "After one failed /edit, switch edit_fn↔ops or use /write; never retry an identical payload. "
+            "edit_fn sandbox: len/range/chr/ord/abs/round/any/all/isinstance; re/json/math/collections pre-imported; "
+            "use \\n escapes inside string literals."
         )
         index += 1
 
@@ -151,8 +157,11 @@ content = complete final file, never fragment/diff (unless intentionally fragmen
 
     if _include_endpoint(allowed, "/edit"):
         parts.append(f"""{index}. /edit
-Modify-in-place edit. Payload: {{"path":"relative/path","edit_fn":"def edit(code):\\n    for block in code.blocks():\\n        text = code.get(block['id'])\\n        if 'old_text' in text:\\n            code.replace_text(block['id'], 'old_text', 'new_text', all=True)\\n    return code"}}
-edit_fn gets CodeEdit `code`; ids from <code_table> (/read first if none; don't assume block["content"]). Methods: blocks();get(id);replace(id,content);replace_text(id,old,new,all=True);insert_before/after(id,text);append_inside(id,text);delete(id). insert_*/append/delete take block_id only; all=True only on replace_text.""")
+Modify-in-place. Payload either {{"path","edit_fn"}} or {{"path","ops":[...]}} (equal-weight alternatives).
+edit_fn example: def edit(code):\\n    code.replace_text("meth_1", "old_text", "new_text", all=False)\\n    return code
+ops example: [{{"op":"replace_lines","block":"meth_1","start":10,"end":12,"text":"    x = 1\\n"}},{{"op":"replace_text","block":"meth_1","old":"a","new":"b","all":false}}]
+Ids and line numbers from <code_table>. Methods: blocks();get(id);replace(id,content) leaf-only;replace_text;replace_lines;delete_lines;insert_before/after;append_inside;delete(id).
+Prefer method/function blocks; class/module-scale changes → /write. After one failed /edit, switch form or /write; never retry identical payload.""")
         index += 1
 
     if _include_endpoint(allowed, "/shell"):

@@ -1,10 +1,16 @@
+import ast
+import hashlib
 import json
 
 from call_llm import call_llm_role
 from opencode_session import universal_session
 from cfg import CFG
 from structured_llm_retry import call_llm_role_with_parse_retry, is_valid_verifier_response
-from deterministic_code_checker import deterministic_code_check
+from deterministic_code_checker import (
+    deterministic_code_check,
+    deterministic_code_check_against_baseline,
+    diff_findings,
+)
 from prompt_override import SYSTEM_PROMPT_OVERRIDE_BLOCK
 
 
@@ -19,9 +25,12 @@ MODULE_METADATA = {
                 "path": "str target file path",
                 "original_source": "str original file content",
                 "reconstructed_source": "str final produced file content",
-                "mutation_log": "list ignored except for compatibility",
+                "mutation_log": "list used for symbol-loss guard coverage",
                 "code_type": "str code type hint",
-                "use_llm": "bool whether to run optional LLM verifier"
+                "use_llm": "bool whether to run optional LLM verifier",
+                "baseline_cache": "dict optional run_state.checker_baseline_cache",
+                "block_table": "list optional block table for symbol-loss guard",
+                "allow_symbol_removal": "bool allow top-level def removal without mutation coverage",
             },
             "outputs": "dict with approved bool, reason str, and content str"
         }
@@ -212,6 +221,134 @@ def _verify_mode(llm_used):
     return "llm" if llm_used else "deterministic"
 
 
+def _baseline_cache_key(path, original_source):
+    digest = hashlib.sha256(original_source.encode("utf-8")).hexdigest()
+    return (path, digest)
+
+
+def _get_cached_baseline_findings(path, original_source, baseline_cache=None):
+    if not path.endswith(".py"):
+        return []
+
+    cache = baseline_cache if isinstance(baseline_cache, dict) else None
+    key = _baseline_cache_key(path, original_source)
+
+    if cache is not None and key in cache:
+        return cache[key]
+
+    baseline_det = deterministic_code_check(path, original_source)
+    findings = list(baseline_det.get("findings") or [])
+
+    if cache is not None:
+        cache[key] = findings
+
+    return findings
+
+
+def _top_level_definitions(source):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+
+    defs = []
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            end = getattr(node, "end_lineno", node.lineno)
+            defs.append(
+                {
+                    "name": node.name,
+                    "start": int(node.lineno),
+                    "end": int(end),
+                }
+            )
+    return defs
+
+
+def _block_line_range(block_table, block_id):
+    if not isinstance(block_table, list):
+        return None
+
+    for block in block_table:
+        if block.get("id") == block_id:
+            try:
+                return int(block["start_line"]), int(block["end_line"])
+            except Exception:
+                return None
+    return None
+
+
+def _line_range_covered(start, end, mutation_log, block_table):
+    if not isinstance(mutation_log, list):
+        return False
+
+    for entry in mutation_log:
+        if not isinstance(entry, dict):
+            continue
+
+        action = entry.get("action")
+
+        if action in ("replace_lines", "delete_lines"):
+            try:
+                op_start = int(entry.get("start_line"))
+                op_end = int(entry.get("end_line"))
+            except Exception:
+                continue
+            if op_start <= start and op_end >= end:
+                return True
+            continue
+
+        if action == "delete":
+            block_id = entry.get("block_id")
+            block_range = _block_line_range(block_table, block_id)
+            if block_range is None:
+                continue
+            b_start, b_end = block_range
+            if b_start <= start and b_end >= end:
+                return True
+
+    return False
+
+
+def _check_removed_definitions(
+    original_source,
+    reconstructed_source,
+    mutation_log=None,
+    block_table=None,
+    allow_symbol_removal=False,
+):
+    if allow_symbol_removal:
+        return None
+
+    original_defs = {d["name"]: d for d in _top_level_definitions(original_source)}
+    reconstructed_defs = _top_level_definitions(reconstructed_source)
+    reconstructed_names = {d["name"] for d in reconstructed_defs}
+
+    if original_defs and not reconstructed_defs:
+        try:
+            ast.parse(reconstructed_source)
+        except SyntaxError:
+            return None
+
+    for name, info in original_defs.items():
+        if name in reconstructed_names:
+            continue
+
+        if _line_range_covered(
+            info["start"],
+            info["end"],
+            mutation_log,
+            block_table,
+        ):
+            continue
+
+        return (
+            f"Removed top-level definition '{name}' not targeted by any edit op."
+        )
+
+    return None
+
+
 def verify_edit(
     path,
     original_source,
@@ -219,6 +356,9 @@ def verify_edit(
     mutation_log=None,
     code_type="python",
     use_llm=False,
+    baseline_cache=None,
+    block_table=None,
+    allow_symbol_removal=False,
 ):
     """
     Content-only verification for final file content after edit.
@@ -265,7 +405,31 @@ def verify_edit(
     is_python = c_type in ["python", "py"] or path.endswith(".py")
 
     if is_python:
-        det = deterministic_code_check(path, reconstructed_source)
+        symbol_reason = _check_removed_definitions(
+            original_source,
+            reconstructed_source,
+            mutation_log=mutation_log,
+            block_table=block_table,
+            allow_symbol_removal=allow_symbol_removal,
+        )
+        if symbol_reason:
+            return {
+                "approved": False,
+                "reason": symbol_reason,
+                "content": reconstructed_source,
+                "verify_mode": _verify_mode(False),
+            }
+
+        baseline_findings = _get_cached_baseline_findings(
+            path,
+            original_source,
+            baseline_cache=baseline_cache,
+        )
+        det = deterministic_code_check_against_baseline(
+            path,
+            reconstructed_source,
+            baseline_findings,
+        )
         if not det.get("approved") and not det.get("escalate"):
             return {
                 "approved": False,
@@ -378,36 +542,49 @@ if __name__ == "__main__":
         ok = verify_edit("code/example.py", original, edited, use_llm=False)
         assert ok["approved"] is True, ok
 
-    with patch.object(_checker, "_get_check_source", return_value=_fake_error):
+    def _fake_error_on_broken(source, path="<string>", **kwargs):
+        if source.strip().startswith("def foo(") and "def foo()" not in source:
+            return _FakeResult(
+                "error",
+                [{"line": 1, "code": "SYNTAX_ERROR", "message": "invalid syntax", "severity": "error", "rule_id": "parse.syntax"}],
+            )
+        return _FakeResult("ok")
+
+    with patch.object(_checker, "_get_check_source", return_value=_fake_error_on_broken):
         bad = verify_edit("code/example.py", original, "def foo(\n", use_llm=False)
         assert bad["approved"] is False, bad
         assert bad.get("checker_status") == "error", bad
 
-    with patch.object(_checker, "_get_check_source", return_value=_fake_uncovered):
-        with patch.object(
-            _verify_edit,
-            "_llm_verify_final_content",
-            return_value={"approved": True, "reason": "ok"},
-        ):
-            escalated = verify_edit(
-                "code/example.py",
-                original,
-                "x = mystery()\n",
-                use_llm=False,
-            )
-            assert escalated["approved"] is True, escalated
+    def _fake_uncovered_only_edited(source, path="<string>", **kwargs):
+        count = source.count("mystery()")
+        if count:
+            findings = [
+                {
+                    "line": 1,
+                    "code": "UNCOVERED_CALL",
+                    "message": "unknown API",
+                    "severity": "uncovered",
+                    "rule_id": "catalog.miss",
+                }
+                for _ in range(count)
+            ]
+            return _FakeResult("uncovered", findings)
+        return _FakeResult("ok")
 
-        with patch.object(
-            _verify_edit,
-            "_llm_verify_final_content",
-            return_value={"approved": False, "reason": "bad"},
-        ):
-            rejected = verify_edit(
-                "code/example.py",
-                original,
-                "x = mystery()\n",
-                use_llm=False,
-            )
-            assert rejected["approved"] is False, rejected
+    with patch.object(_checker, "_get_check_source", return_value=_fake_uncovered_only_edited):
+        preexisting = (
+            "def foo():\n    x = mystery()\n    return 1\n"
+        )
+        edited = (
+            "def foo():\n    x = mystery()\n    return 2\n"
+        )
+        ok_pre = verify_edit("code/example.py", preexisting, edited, use_llm=False)
+        assert ok_pre["approved"] is True, ok_pre
+
+        new_call = (
+            "def foo():\n    x = mystery()\n    y = mystery()\n    return 2\n"
+        )
+        bad_new = verify_edit("code/example.py", preexisting, new_call, use_llm=False)
+        assert bad_new["approved"] is False, bad_new
 
     print("VERIFY_EDIT SELF TEST PASSED")
