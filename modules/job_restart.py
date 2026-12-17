@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import inspect
 from pathlib import Path
 
 from extract_task_context import extract_file_context_block, extract_module_registry_block
@@ -119,6 +120,7 @@ def build_restart_task(
     selected_files=None,
     selected_registry_groups=None,
     final_task_builder=None,
+    registry_mode=None,
 ):
     rewritten_task = str(rewritten_task or "").strip()
     if not rewritten_task:
@@ -127,7 +129,16 @@ def build_restart_task(
     files = list(selected_files or [])
     groups = list(selected_registry_groups or [])
     if final_task_builder and (files or groups):
-        return str(final_task_builder(rewritten_task, files, groups)).strip()
+        kwargs = {}
+        if registry_mode:
+            try:
+                inspect.signature(final_task_builder).bind(
+                    rewritten_task, files, groups, registry_mode=registry_mode
+                )
+                kwargs["registry_mode"] = registry_mode
+            except (TypeError, ValueError):
+                kwargs = {}
+        return str(final_task_builder(rewritten_task, files, groups, **kwargs)).strip()
 
     original_task = str(original_task or "").strip()
     module_registry = extract_module_registry_block(original_task)
@@ -166,6 +177,7 @@ def build_restart_config(config, job_dir, result=None, final_task_builder=None):
         selected_files=out.get("selected_files"),
         selected_registry_groups=out.get("selected_registry_groups"),
         final_task_builder=final_task_builder,
+        registry_mode=out.get("registry_mode"),
     )
     out["rewritten_task"] = rewritten_task
     out["skip_task_rewrite"] = True

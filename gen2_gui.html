@@ -147,6 +147,8 @@ Do not allow shell redirection for file writes.</textarea>
 <button class="secondary" onclick="loadTracked()">Reload</button>
 <div id="tracked" class="box"></div>
 <h3>Registry Contexts</h3>
+<div class="small">Registry detail: <b>compact</b> keeps every module and function name with trimmed descriptions; <b>full</b> also keeps input/output prose.</div>
+<select id="registryMode" style="margin:4px 0 8px"><option value="compact" selected>compact (fewer tokens)</option><option value="full">full (inputs/outputs)</option></select>
 <div id="registryContexts" class="box"></div>
 <h3>File Tree</h3>
 <button class="secondary" onclick="loadTree()">Reload Tree</button>
@@ -737,12 +739,64 @@ async function loadModelConfigSummary(){
   }
 }
 
+// --- persisted UI preferences (survive page reload) -------------------------
+const PREF_PREFIX='gen2ui:';
+let restoringUiPrefs=false;
+function prefGet(key,fallback){
+  try{
+    const raw=localStorage.getItem(PREF_PREFIX+key);
+    return raw===null?fallback:JSON.parse(raw);
+  }catch(e){ return fallback; }
+}
+function prefSet(key,value){
+  try{ localStorage.setItem(PREF_PREFIX+key,JSON.stringify(value)); }catch(e){}
+}
+function restoreUiPrefs(){
+  restoringUiPrefs=true;
+  try{
+    // Registry detail mode.
+    const mode=prefGet('registryMode','compact');
+    const regSel=document.getElementById('registryMode');
+    if(regSel && [...regSel.options].some(o=>o.value===mode)) regSel.value=mode;
+
+    // Docker / shell target settings.
+    const shell=prefGet('shellExecution',{});
+    if(shell && typeof shell==='object'){
+      const modeVal=shell.mode==='docker'?'docker':'host';
+      if([...jobShellMode.options].some(o=>o.value===modeVal)) jobShellMode.value=modeVal;
+      if(shell.workdir) jobDockerWorkdir.value=shell.workdir;
+      document.getElementById('jobDockerFallbackHost').checked=!!shell.fallback_host;
+      // Container is restored after the async picker populates its options.
+    }
+    onJobShellModeChange();
+  }finally{
+    restoringUiPrefs=false;
+  }
+}
+function saveUiPrefs(){
+  prefSet('registryMode',document.getElementById('registryMode').value);
+  prefSet('shellExecution',{
+    mode:jobShellMode.value||'host',
+    container:jobDockerContainer.value||'',
+    workdir:jobDockerWorkdir.value||'',
+    fallback_host:!!document.getElementById('jobDockerFallbackHost').checked,
+  });
+}
+function applySavedDockerContainer(){
+  // Only override the picker default when the saved container still exists.
+  const shell=prefGet('shellExecution',{});
+  const saved=String((shell&&shell.container)||'').trim();
+  if(!saved) return;
+  if([...jobDockerContainer.options].some(o=>o.value===saved)) jobDockerContainer.value=saved;
+}
+
 function onJobShellModeChange(){
   const docker=jobShellMode.value==='docker';
   jobDockerContainer.disabled=!docker;
   jobDockerWorkdir.disabled=!docker;
   document.getElementById('jobDockerFallbackHost').disabled=!docker;
   jobDockerHint.textContent=docker?'Pick an enabled running container from Docker Config.':'Commands run on the host project root.';
+  if(!restoringUiPrefs) saveUiPrefs();
 }
 
 function collectShellExecutionPayload(){
@@ -775,6 +829,8 @@ async function refreshJobDockerPicker(){
     if(prev && [...jobDockerContainer.options].some(o=>o.value===prev)) jobDockerContainer.value=prev;
     else if(def && [...jobDockerContainer.options].some(o=>o.value===def)) jobDockerContainer.value=def;
     else if(items.length===1) jobDockerContainer.value=items[0].name||items[0].id;
+    // Restore the user's last picked container over the server default.
+    applySavedDockerContainer();
     const sel=items.find(c=>String(c.name||c.id)===jobDockerContainer.value);
     if(sel?.preferred_workdir && !jobDockerWorkdir.value) jobDockerWorkdir.value=sel.preferred_workdir;
     hint.textContent=items.length?`${items.length} enabled container(s) running.`:'Enable containers in Docker Config, or run host mode.';
@@ -1479,7 +1535,7 @@ function toggleQueuedJob(id,checked){
   if(checked) selectedQueuedJobs.add(id);
   else selectedQueuedJobs.delete(id);
 }
-async function submitJob(){const text=document.getElementById('prompt').value.trim();if(!text){alert('Prompt required');return}if(jobShellMode.value==='docker' && !jobDockerContainer.value.trim()){alert('Select a docker container or switch shell mode to host.');return}const modelSel=readModelSelection(jobModel);const payload={prompt:text,llm_source:jobSource.value,model:modelSel.model,effort:jobEffort.value,max_tokens:parseInt(jobMaxTokens.value||'16384',10),shell_instruction_prompt:shellPrompt.value,shell_feedback_context:document.getElementById('shellFeedbackContext').checked,selected_files:[...selectedFiles],selected_registry_groups:[...selectedGroups],role_overrides:collectJobRoleOverrides(),shell_execution:collectShellExecutionPayload()};if(jobSource.value==='cursor' && modelSel.cursor_params) payload.cursor_params=modelSel.cursor_params;const d=await api('/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});selectedJob=d.job_id;document.getElementById('prompt').value='';await refreshEverything()}
+async function submitJob(){const text=document.getElementById('prompt').value.trim();if(!text){alert('Prompt required');return}if(jobShellMode.value==='docker' && !jobDockerContainer.value.trim()){alert('Select a docker container or switch shell mode to host.');return}saveUiPrefs();const modelSel=readModelSelection(jobModel);const payload={prompt:text,llm_source:jobSource.value,model:modelSel.model,effort:jobEffort.value,max_tokens:parseInt(jobMaxTokens.value||'16384',10),shell_instruction_prompt:shellPrompt.value,shell_feedback_context:document.getElementById('shellFeedbackContext').checked,selected_files:[...selectedFiles],selected_registry_groups:[...selectedGroups],registry_mode:document.getElementById('registryMode').value,role_overrides:collectJobRoleOverrides(),shell_execution:collectShellExecutionPayload()};if(jobSource.value==='cursor' && modelSel.cursor_params) payload.cursor_params=modelSel.cursor_params;const d=await api('/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});selectedJob=d.job_id;document.getElementById('prompt').value='';await refreshEverything()}
 async function refreshEverything(){
   if(refreshInFlight) return;
   refreshInFlight=true;
@@ -2064,6 +2120,12 @@ pollTimer=setInterval(()=>{
 },POLL_INTERVAL_MS);
 renderJobSubagentConfig();
 renderInspSubagentConfig();
+restoreUiPrefs();
+// Persist docker target edits as they happen, not just on submit.
+jobDockerContainer.addEventListener('change',saveUiPrefs);
+jobDockerWorkdir.addEventListener('input',saveUiPrefs);
+document.getElementById('jobDockerFallbackHost').addEventListener('change',saveUiPrefs);
+document.getElementById('registryMode').addEventListener('change',saveUiPrefs);
 refreshEverything();loadTracked();loadTree();loadModelConfigSummary();
 </script>
 </body>

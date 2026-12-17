@@ -56,7 +56,9 @@ def build_write_verifier_prompt(
             return ""
         if isinstance(obj, str):
             return obj
-        return json.dumps(obj, indent=2, ensure_ascii=False)
+        # Compact separators: this is machine-read context, and indentation
+        # costs ~37% more tokens on a registry-sized payload.
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
     def load_modules_context():
         if registry_context_override is not None:

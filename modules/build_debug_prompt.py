@@ -71,7 +71,7 @@ Examples:
 </system>
 
 <available_modules>
-{json.dumps(temp_modules, indent=2, ensure_ascii=False)}
+{json.dumps(temp_modules, ensure_ascii=False, separators=(",", ":"))}
 
 Use existing modules whenever possible.
 </available_modules>

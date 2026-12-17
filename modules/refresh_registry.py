@@ -319,8 +319,10 @@ def _rebuild_global_metadata(tracked_folders):
     output_full = safe_path(output_rel)
     os.makedirs(os.path.dirname(output_full), exist_ok=True)
 
+    # Compact JSON: this file is injected into prompts verbatim by the verifier
+    # and Gen1 registry readers, and indentation costs ~37% more tokens.
     with open(output_full, "w", encoding="utf-8") as f:
-        json.dump(global_metadata, f, indent=2, ensure_ascii=False)
+        json.dump(global_metadata, f, ensure_ascii=False, separators=(",", ":"))
 
 
 def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):

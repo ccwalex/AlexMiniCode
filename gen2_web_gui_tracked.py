@@ -255,18 +255,144 @@ def _parse_metadata_file_content(text):
     except Exception:
         return str(text)
 
-def _truncate_registry_content(content, max_chars=REGISTRY_FILE_MAX_CHARS):
-    """Limit serialized registry content size for prompt injection."""
-    if isinstance(content, (dict, list)):
-        serialized = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+# Compact mode keeps every module and every function name, but trims prose.
+REGISTRY_DESC_MAX_CHARS = 160
+REGISTRY_FUNCTION_MAX_COUNT = 40
+
+# Source files worth exposing to the planner. Metadata for other suffixes
+# (markdown, json, assets) costs tokens without helping module reuse.
+REGISTRY_SOURCE_SUFFIXES = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".html",
+    ".htm",
+    ".css",
+}
+
+REGISTRY_SKIP_FILENAMES = {"__init__.py"}
+
+REGISTRY_MODES = ("compact", "full")
+DEFAULT_REGISTRY_MODE = "compact"
+
+def normalize_registry_mode(mode):
+    """Coerce a submitted registry mode to a supported value."""
+    value = str(mode or "").strip().lower()
+    return value if value in REGISTRY_MODES else DEFAULT_REGISTRY_MODE
+
+def _clip_text(value, max_chars):
+    """Clip a string, marking the cut so the planner knows it is partial."""
+    text = str(value or "").strip()
+    if max_chars is None or max_chars <= 0 or len(text) <= max_chars:
+        return text
+    return text[:max_chars].rstrip() + "…"
+
+def _is_registry_source_path(source_path):
+    """True when a metadata entry points at a source file worth injecting."""
+    path = str(source_path or "").strip().replace("\\", "/")
+    if not path:
+        return False
+    name = path.rsplit("/", 1)[-1]
+    if name in REGISTRY_SKIP_FILENAMES:
+        return False
+    suffix = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    return suffix in REGISTRY_SOURCE_SUFFIXES
+
+def _registry_entry_full(entry):
+    """Full mode: keep inputs/outputs but bound every field, never truncate JSON."""
+    functions = entry.get("functions")
+    if not isinstance(functions, list):
+        functions = []
+
+    bounded = []
+    for fn in functions[:REGISTRY_FUNCTION_MAX_COUNT]:
+        if not isinstance(fn, dict):
+            continue
+        bounded.append({
+            "name": fn.get("name"),
+            "inputs": fn.get("inputs") or {},
+            "outputs": fn.get("outputs") or "",
+        })
+
+    out = {
+        "name": entry.get("name"),
+        "type": entry.get("type"),
+        "description": _clip_text(entry.get("description"), REGISTRY_DESC_MAX_CHARS),
+        "functions": bounded,
+    }
+    if len(functions) > REGISTRY_FUNCTION_MAX_COUNT:
+        out["functions_omitted"] = len(functions) - REGISTRY_FUNCTION_MAX_COUNT
+    return out
+
+def _registry_entry_compact(entry):
+    """Compact mode: keep every function name (and its input names), drop prose."""
+    functions = entry.get("functions")
+    if not isinstance(functions, list):
+        functions = []
+
+    names = []
+    for fn in functions[:REGISTRY_FUNCTION_MAX_COUNT]:
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        inputs = fn.get("inputs")
+        if isinstance(inputs, dict) and inputs:
+            names.append({name: list(inputs.keys())})
+        else:
+            names.append(name)
+
+    out = {
+        "name": entry.get("name"),
+        "description": _clip_text(entry.get("description"), REGISTRY_DESC_MAX_CHARS),
+        "functions": names,
+    }
+    if entry.get("type") and entry.get("type") != "function":
+        out["type"] = entry.get("type")
+    if len(functions) > REGISTRY_FUNCTION_MAX_COUNT:
+        out["functions_omitted"] = len(functions) - REGISTRY_FUNCTION_MAX_COUNT
+    return out
+
+def _bounded_registry_entry(entry, mode=DEFAULT_REGISTRY_MODE):
+    """Return a dict entry always, bounding fields instead of dropping the module.
+
+    `path` is retained so callers can key by source path; the renderer strips it
+    from the value because the dict key already carries it.
+    """
+    if normalize_registry_mode(mode) == "full":
+        bounded = _registry_entry_full(entry)
     else:
-        serialized = str(content)
+        bounded = _registry_entry_compact(entry)
+    if entry.get("path"):
+        bounded["path"] = entry.get("path")
+    return bounded
 
+def _truncate_registry_content(content, max_chars=REGISTRY_FILE_MAX_CHARS, mode=DEFAULT_REGISTRY_MODE):
+    """Bound one registry entry by field, preserving the dict shape.
+
+    A raw string slice cannot be embedded in the JSON registry block: the
+    consumer skips non-dict entries, so an oversized module used to vanish
+    from the prompt entirely. Trimming fields keeps it discoverable.
+    """
+    if not isinstance(content, dict):
+        return {"path": str(content)}
+
+    entry = _bounded_registry_entry(content, mode)
+    serialized = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     if len(serialized) <= max_chars:
-        return content
+        return entry
 
-    marker = "[TRUNCATED]"
-    return serialized[: max_chars - len(marker)] + marker
+    # Still oversized: shrink the description first, then the function list.
+    entry["description"] = _clip_text(entry.get("description"), 40)
+    functions = entry.get("functions")
+    if isinstance(functions, list) and len(functions) > 5:
+        dropped = len(functions) - 5
+        entry["functions"] = functions[:5]
+        entry["functions_omitted"] = int(entry.get("functions_omitted") or 0) + dropped
+    return entry
 
 def _source_path_from_metadata(meta_file_path, folder_path, metadata_root):
     """Best-effort source file path derived from metadata file location."""
@@ -286,8 +412,8 @@ def _source_path_from_metadata(meta_file_path, folder_path, metadata_root):
     except Exception:
         return meta_file_path
 
-def _load_registry_file_entry(meta_file_path, folder_path, metadata_root):
-    """Load one metadata file as name/type/description/functions/path only."""
+def _load_registry_file_entry(meta_file_path, folder_path, metadata_root, mode=DEFAULT_REGISTRY_MODE):
+    """Load one metadata file as name/description/functions only, bounded by field."""
     source_path = _source_path_from_metadata(
         meta_file_path,
         folder_path,
@@ -304,23 +430,37 @@ def _load_registry_file_entry(meta_file_path, folder_path, metadata_root):
         if isinstance(content, dict) and content.get("path"):
             source_path = content["path"]
 
+        # Only metadata files carrying a name describe a real module.
+        if not isinstance(content, dict) or not str(content.get("name") or "").strip():
+            return None
+
         entry = sanitize_module_metadata(content, path=source_path)
+        if not entry.get("name"):
+            return None
         if not entry.get("path"):
             entry["path"] = source_path
-        return _truncate_registry_content(entry)
+
+        # Drop metadata for files the planner cannot import (assets, md, __init__).
+        if not _is_registry_source_path(entry.get("path")):
+            return None
+
+        return _truncate_registry_content(entry, mode=mode)
 
     except Exception as e:
         return {"path": source_path, "error": str(e)}
 
-def folder_registry_dict(folder_path):
+def folder_registry_dict(folder_path, mode=DEFAULT_REGISTRY_MODE, contexts=None):
     """
     Build one tracked-folder registry context as a nested dictionary.
 
-    This is one-turn context, not persistent selected state.
+    This is one-turn context, not persistent selected state. Pass a prebuilt
+    `contexts` map to avoid rescanning the metadata tree per selected group.
     """
+    if contexts is None:
+        contexts = registry_contexts()
 
     ctx = next(
-        (x for x in registry_contexts() if x.get("folder_path") == folder_path),
+        (x for x in contexts if x.get("folder_path") == folder_path),
         None,
     )
 
@@ -340,11 +480,13 @@ def folder_registry_dict(folder_path):
             meta_file_path,
             folder_path,
             metadata_path,
+            mode=mode,
         )
         if not isinstance(file_entry, dict):
             continue
         key = file_entry.get("path") or meta_file_path
-        files[key] = file_entry
+        # Path is the dict key, so drop the duplicated field from the entry.
+        files[key] = {k: v for k, v in file_entry.items() if k != "path"}
 
     block = {
         "folder_path": folder_path,
@@ -360,25 +502,26 @@ def folder_registry_dict(folder_path):
 
     return block
 
-def build_registry_context(groups):
-    """Build compact nested registry context for selected tracked folders."""
+def build_registry_context(groups, mode=DEFAULT_REGISTRY_MODE):
+    """Build nested registry context for selected tracked folders."""
+    contexts = registry_contexts()
     registries = {}
     for group in groups or []:
-        block = folder_registry_dict(group)
+        block = folder_registry_dict(group, mode=mode, contexts=contexts)
         key = block.get("folder_path") or str(group)
         registries[key] = block
     return {"registries": registries}
 
-def render_module_registry(groups):
+def render_module_registry(groups, mode=DEFAULT_REGISTRY_MODE):
     """Render selected tracked folders as one compact module registry JSON block."""
-    payload = build_registry_context(groups)
+    payload = build_registry_context(groups, mode=mode)
     compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f"<module_registry>\n{compact}\n</module_registry>"
 
 
-def render_registry_context(groups):
+def render_registry_context(groups, mode=DEFAULT_REGISTRY_MODE):
     """Backward-compatible alias for render_module_registry."""
-    return render_module_registry(groups)
+    return render_module_registry(groups, mode=mode)
 # file tree / injection
 def file_tree_scan_root():
     """GUI file picker scans the project folder that contains agent/."""
@@ -558,7 +701,7 @@ def maybe_generate_code_table(path):
 
     except Exception:
         return ""
-def final_task(prompt, files, groups):
+def final_task(prompt, files, groups, registry_mode=DEFAULT_REGISTRY_MODE):
     prompt = str(prompt).strip()
     files = files or []
     groups = groups or []
@@ -570,7 +713,7 @@ def final_task(prompt, files, groups):
     parts.append("</user_request>")
 
     if groups:
-        parts.append(render_module_registry(groups))
+        parts.append(render_module_registry(groups, mode=registry_mode))
 
     if files:
         parts.append("<file_context>")
@@ -1040,6 +1183,7 @@ def normalize_submission(data):
         raise ValueError('prompt required')
     files=data.get('selected_files') if isinstance(data.get('selected_files'),list) else []
     groups=data.get('selected_registry_groups') if isinstance(data.get('selected_registry_groups'),list) else []
+    registry_mode=normalize_registry_mode(data.get('registry_mode'))
     ensure_module_path()
     from modules.model_config import (
         get_role_config,
@@ -1065,7 +1209,7 @@ def normalize_submission(data):
         shell_feedback_context = True
     else:
         shell_feedback_context = bool(shell_feedback_context)
-    out={'task':final_task(str(prompt).strip(),files,groups),'original_prompt':str(prompt).strip(),'selected_files':files,'selected_registry_groups':groups,'llm_source':llm_source,'model':model,'effort':effort,'max_tokens':max_tokens,'shell_instruction_prompt':data.get('shell_instruction_prompt') or DEFAULT_SHELL,'shell_feedback_context':shell_feedback_context,'max_iterations':data.get('max_iterations') if data.get('max_iterations') is not None else int(getattr(CFG,'MAX_ITERATIONS',20) or 20),'max_feedback_loops':data.get('max_feedback_loops') if data.get('max_feedback_loops') is not None else int(getattr(CFG,'MAX_FEEDBACK_LOOPS',20) or 20),'max_retries':data.get('max_retries') if data.get('max_retries') is not None else int(getattr(CFG,'MAX_RETRIES',2) or 2)}
+    out={'task':final_task(str(prompt).strip(),files,groups,registry_mode=registry_mode),'original_prompt':str(prompt).strip(),'selected_files':files,'selected_registry_groups':groups,'registry_mode':registry_mode,'llm_source':llm_source,'model':model,'effort':effort,'max_tokens':max_tokens,'shell_instruction_prompt':data.get('shell_instruction_prompt') or DEFAULT_SHELL,'shell_feedback_context':shell_feedback_context,'max_iterations':data.get('max_iterations') if data.get('max_iterations') is not None else int(getattr(CFG,'MAX_ITERATIONS',20) or 20),'max_feedback_loops':data.get('max_feedback_loops') if data.get('max_feedback_loops') is not None else int(getattr(CFG,'MAX_FEEDBACK_LOOPS',20) or 20),'max_retries':data.get('max_retries') if data.get('max_retries') is not None else int(getattr(CFG,'MAX_RETRIES',2) or 2)}
     if isinstance(cursor_params, list) and cursor_params:
         out['cursor_params']=cursor_params
     raw_overrides=data.get('role_overrides') if isinstance(data.get('role_overrides'), dict) else {}
