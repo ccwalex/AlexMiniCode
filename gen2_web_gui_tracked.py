@@ -449,6 +449,23 @@ def _load_registry_file_entry(meta_file_path, folder_path, metadata_root, mode=D
     except Exception as e:
         return {"path": source_path, "error": str(e)}
 
+def _group_registry_files_by_dir(files, folder_path=""):
+    """Hoist each directory once so entries only carry the bare file name.
+
+    Repeating the directory on every entry costs tokens with no information:
+    the planner can rebuild a path as "<dir>/<file>". Directory keys stay
+    project-root-relative so they remain unambiguous next to the folder_path.
+    """
+    fallback_dir = str(folder_path or "").replace("\\", "/").strip("/") or "."
+    dirs = {}
+    for path, entry in (files or {}).items():
+        normalized = str(path or "").replace("\\", "/").strip("/")
+        dir_part, _, name = normalized.rpartition("/")
+        if not name:
+            continue
+        dirs.setdefault(dir_part or fallback_dir, {})[name] = entry
+    return dirs
+
 def folder_registry_dict(folder_path, mode=DEFAULT_REGISTRY_MODE, contexts=None):
     """
     Build one tracked-folder registry context as a nested dictionary.
@@ -491,7 +508,8 @@ def folder_registry_dict(folder_path, mode=DEFAULT_REGISTRY_MODE, contexts=None)
     block = {
         "folder_path": folder_path,
         "code_type": ctx.get("code_type", ""),
-        "files": files,
+        # Directory is listed once; entries are bare file names under it.
+        "files": _group_registry_files_by_dir(files, folder_path),
     }
 
     if not files:

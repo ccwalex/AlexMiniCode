@@ -65,6 +65,20 @@ class RegistryRenderTests(unittest.TestCase):
         with patch.object(gui, "registry_contexts", lambda: contexts):
             return gui.folder_registry_dict("code", mode=mode)
 
+    @staticmethod
+    def _entry(block, path):
+        """Resolve one module by full path from the directory-keyed `files`."""
+        dir_part, _, name = path.rpartition("/")
+        return block["files"][dir_part][name]
+
+    @staticmethod
+    def _paths(block):
+        return {
+            f"{dir_part}/{name}" if dir_part != "." else name
+            for dir_part, entries in block["files"].items()
+            for name in entries
+        }
+
     def test_oversized_entry_survives_instead_of_vanishing(self):
         """A module over the per-entry cap must degrade, not disappear."""
         self._write("ok.py.txt", _module("code/ok.py", "ok"))
@@ -78,11 +92,11 @@ class RegistryRenderTests(unittest.TestCase):
             ),
         )
 
-        files = self._block()["files"]
+        block = self._block()
 
-        self.assertIn("code/huge.py", files)
-        self.assertIn("code/ok.py", files)
-        entry = files["code/huge.py"]
+        self.assertIn("code", block["files"])
+        self.assertEqual(set(block["files"]["code"]), {"huge.py", "ok.py"})
+        entry = self._entry(block, "code/huge.py")
         self.assertIsInstance(entry, dict)
         self.assertTrue(entry["functions"])
         self.assertLess(len(entry["description"]), 200)
@@ -95,9 +109,7 @@ class RegistryRenderTests(unittest.TestCase):
         self._write("side.py.hash", "deadbeef")
         self._write("prose.txt.txt", "not json at all")
 
-        keys = set(self._block()["files"])
-
-        self.assertEqual(keys, {"code/ok.py", "code/style.css"})
+        self.assertEqual(self._paths(self._block()), {"code/ok.py", "code/style.css"})
 
     def test_compact_keeps_function_names_and_full_keeps_prose(self):
         self._write(
@@ -112,8 +124,8 @@ class RegistryRenderTests(unittest.TestCase):
             ),
         )
 
-        compact = self._block("compact")["files"]["code/multi.py"]
-        full = self._block("full")["files"]["code/multi.py"]
+        compact = self._entry(self._block("compact"), "code/multi.py")
+        full = self._entry(self._block("full"), "code/multi.py")
 
         # Compact: every function name present, input names kept, prose dropped.
         self.assertEqual(compact["functions"], [{"alpha": ["x", "y"]}, "beta"])
@@ -126,10 +138,25 @@ class RegistryRenderTests(unittest.TestCase):
     def test_path_not_duplicated_in_entry_body(self):
         self._write("ok.py.txt", _module("code/ok.py", "ok"))
 
-        files = self._block()["files"]
+        block = self._block()
 
-        self.assertIn("code/ok.py", files)
-        self.assertNotIn("path", files["code/ok.py"])
+        self.assertEqual(set(block["files"]["code"]), {"ok.py"})
+        self.assertNotIn("path", self._entry(block, "code/ok.py"))
+
+    def test_shared_directory_listed_once(self):
+        """Entries under one directory carry only the file name, not the dir."""
+        for name in ("alpha", "beta"):
+            self._write(f"{name}.py.txt", _module(f"code/{name}.py", name))
+        self._write("nested.py.txt", _module("code/sub/nested.py", "nested"))
+
+        block = self._block()
+
+        self.assertEqual(set(block["files"]), {"code", "code/sub"})
+        self.assertEqual(set(block["files"]["code"]), {"alpha.py", "beta.py"})
+        self.assertEqual(set(block["files"]["code/sub"]), {"nested.py"})
+        # Directory appears once in the serialized payload, not per file.
+        rendered = json.dumps(block, separators=(",", ":"))
+        self.assertEqual(rendered.count("code/alpha.py"), 0)
 
     def test_registry_mode_normalization(self):
         self.assertEqual(gui.normalize_registry_mode("full"), "full")
