@@ -1278,6 +1278,18 @@ def normalize_submission(data):
         out['skip_task_rewrite'] = True
         out['task'] = default_inspection_task(combined_notes)
         out['original_prompt'] = combined_notes or '[memory inspection]'
+    raw_continuity = data.get('job_continuity')
+    if raw_continuity:
+        from modules.job_continuity import validate_job_continuity_for_submit
+
+        normalized_cont, cont_err = validate_job_continuity_for_submit(
+            raw_continuity if isinstance(raw_continuity, dict) else {},
+            job_dir_resolver=job_dir,
+            terminal_statuses=TERMINAL,
+        )
+        if cont_err:
+            raise ValueError(cont_err)
+        out['job_continuity'] = normalized_cont
     return out
 # jobs
 def create_job(config):

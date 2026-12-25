@@ -23,7 +23,8 @@ MODULE_METADATA = {
                 "iteration": "int or None current main-loop iteration; scratchpad is skipped on first turn",
                 "file_context": "str unified <file_context> block rendered from read_cache and attachments",
                 "module_registry": "str optional attached <module_registry> block kept outside rewritten task",
-                "execution_notes": "str optional parse/debug notes separate from shell tool feedback"
+                "execution_notes": "str optional parse/debug notes separate from shell tool feedback",
+                "prior_job_continuity": "str optional read-only prior-job block; only on iteration 1",
             },
             "outputs": "tuple (system_prompt, user_prompt)"
         }
@@ -262,6 +263,7 @@ def build_prompt_v2(
     file_context: str = "",
     module_registry: str = "",
     execution_notes: str = "",
+    prior_job_continuity: str = "",
 ) -> tuple[str, str]:
     """
     Builds Gen2 system and user prompts for compact API-call planner output.
@@ -387,6 +389,15 @@ Satisfy every explicit part of <current_task>; create/modify+run/validate needs 
     user_parts.append(str(task).strip())
     user_parts.append("</current_task>")
 
+    continuity = str(prior_job_continuity or "").strip()
+    if continuity and iteration is not None:
+        try:
+            inject_continuity = int(iteration) == 1
+        except Exception:
+            inject_continuity = False
+        if inject_continuity:
+            user_parts.append(continuity)
+
     if file_context and str(file_context).strip():
         user_parts.append(str(file_context).strip())
 
@@ -491,5 +502,27 @@ if __name__ == "__main__":
     assert "<tool_feedback_context>" in up_cache
     assert "<shell_outputs>" in up_cache
     assert "<read_cache_context>" not in up_cache
+
+    continuity_block = (
+        '<prior_job_continuity source_job_id="job_prev" readonly="true">'
+        "<prior_task>prior</prior_task></prior_job_continuity>"
+    )
+    _, up_cont_1 = build_prompt_v2(
+        "new task",
+        "",
+        "",
+        iteration=1,
+        prior_job_continuity=continuity_block,
+    )
+    assert continuity_block in up_cont_1
+    assert up_cont_1.index("<current_task>") < up_cont_1.index("<prior_job_continuity")
+    _, up_cont_2 = build_prompt_v2(
+        "new task",
+        "",
+        "",
+        iteration=2,
+        prior_job_continuity=continuity_block,
+    )
+    assert "<prior_job_continuity" not in up_cont_2
 
     print("BUILD_PROMPT_V2 SELF TEST PASSED")

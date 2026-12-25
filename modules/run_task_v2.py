@@ -17,7 +17,8 @@ MODULE_METADATA = {
                 "max_iterations": "int or None",
                 "max_feedback_loops": "int or None",
                 "max_retries": "int or None",
-                "role_overrides": "dict or None per-job LLM role overrides"
+                "role_overrides": "dict or None per-job LLM role overrides",
+                "job_continuity": "dict or None prior-job continuity config from submit",
             },
             "outputs": "dict with success bool, status, RunState, read_cache, outputs, and reason"
         }
@@ -52,6 +53,12 @@ from build_feedback_context import (
     shell_feedback_context_enabled,
 )
 from job_restart import persist_rewritten_task_from_env
+from job_continuity import (
+    build_prior_job_continuity_block,
+    continuity_scratchpad_seed,
+    load_source_job_artifacts,
+    normalize_job_continuity_config,
+)
 from plugins.background_context_plugin import rewrite_task
 from scratchpad import Scratchpad
 from run_state import RunState
@@ -308,6 +315,7 @@ def run_task_v2(
     job_id=None,
     job_mode="execution",
     inspection_notes="",
+    job_continuity=None,
 ):
     with role_override_scope(role_overrides):
         with opencode_job_scope(job_id):
@@ -338,6 +346,7 @@ def run_task_v2(
                     job_id=job_id,
                     job_mode=job_mode,
                     inspection_notes=inspection_notes,
+                    job_continuity=job_continuity,
                 )
 
 
@@ -356,6 +365,7 @@ def _run_task_v2(
     job_id=None,
     job_mode="execution",
     inspection_notes="",
+    job_continuity=None,
 ):
     job_mode = str(job_mode or "execution").strip() or "execution"
     memory_inspection = job_mode == "memory_inspection"
@@ -438,6 +448,47 @@ def _run_task_v2(
     outputs = ""
     block_table_cache = {}
     main_scratchpad = Scratchpad(name="main")
+    continuity_cfg = normalize_job_continuity_config(job_continuity)
+    prior_job_continuity_block = ""
+    if continuity_cfg:
+        from pathlib import Path
+
+        source_id = continuity_cfg.get("source_job_id") or ""
+        job_root = os.environ.get("GEN2_JOB_DIR", "").strip()
+        source_dir = None
+        if job_root:
+            parent = Path(job_root).resolve().parent
+            candidate = (parent / source_id).resolve()
+            try:
+                if candidate.is_dir() and parent in candidate.parents:
+                    source_dir = candidate
+            except Exception:
+                source_dir = None
+        if source_dir is not None:
+            try:
+                artifacts = load_source_job_artifacts(source_dir)
+                include = continuity_cfg.get("include") or {}
+                if include.get("scratchpad"):
+                    seed = continuity_scratchpad_seed(
+                        artifacts.get("scratchpad") or "",
+                        source_id,
+                    )
+                    if seed:
+                        main_scratchpad.set(seed)
+                prior_job_continuity_block = build_prior_job_continuity_block(
+                    artifacts,
+                    include,
+                    source_id,
+                )
+                if prior_job_continuity_block:
+                    print(f"\n[Job Continuity] source={source_id} include={include}")
+            except Exception as e:
+                _add_error(
+                    run_state,
+                    "job_continuity",
+                    str(e),
+                    context=continuity_cfg,
+                )
     original_task = task
     module_registry_block = extract_module_registry_block(task)
     task_for_rewrite = task_without_attached_context(task) or task
@@ -572,6 +623,9 @@ def _run_task_v2(
                     file_context=merged_file_context,
                     module_registry=module_registry_block,
                     execution_notes=execution_notes,
+                    prior_job_continuity=(
+                        prior_job_continuity_block if iteration == 1 else ""
+                    ),
                 )
         except Exception as e:
             reason = f"build_prompt_v2 failed: {str(e)}"

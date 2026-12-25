@@ -243,6 +243,7 @@ def run_job(job_dir):
                 job_id=job_dir.name,
                 job_mode=job_mode,
                 inspection_notes=str(config.get("inspection_notes") or ""),
+                job_continuity=config.get("job_continuity"),
             )
 
             safe_result = make_json_safe(result)
