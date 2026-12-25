@@ -509,7 +509,7 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertIn('<scratchpad loop="main">', parent_prompt)
         self.assertIn("role=review:", parent_prompt)
         self.assertIn("role=implement:", parent_prompt)
-        self.assertIn("default for surveys over parent /read", parent_prompt)
+        self.assertIn("avoid review /subagent unless isolation or parallelism clearly helps", parent_prompt)
         self.assertIn("LAST RESORT executor", parent_prompt)
         self.assertIn("closed checklist", parent_prompt)
         self.assertIn("zero reasoning", parent_prompt)
