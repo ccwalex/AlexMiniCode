@@ -300,7 +300,6 @@ role=review: inspection/tracing/comparison/verdicts; may /read more; cannot edit
 role=implement: LAST RESORT executor for writes; only for fully decided mechanical edits (paths, edits, constraints, verify; zero reasoning); brief = closed checklist; ends /done; after review.
 Parent /write|/edit preferred for code changes; subagent calls last, just before /request_feedback.
 Payload: {"task":"brief; review=goal+deliverable, implement=checklist only","role":"review|implement","files":["paths/x.py"]}
-No timeout field: each role's wall-clock budget is set in Model Config.
 """
 
     subagent_allowed = None

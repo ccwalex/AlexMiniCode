@@ -115,8 +115,7 @@ Review inspection (text XML only):
   {"url": "/subagent", "payload": {"task": "self-contained review brief", "role": "review", "files": ["optional/path.py"]}}
   </tool_call>
 - Payload: task (required), role must be "review", files (optional list of
-  starting paths). Do not send a timeout: the review role's wall-clock budget
-  comes from Model Config. You may emit a JSON list of
+  starting paths). You may emit a JSON list of
   review calls inside one wrapper; they run in parallel.
 - The child sees only the task brief and attached files — not this discussion.
 - You receive a bounded <subagent_result> summary. Then either reply to the
