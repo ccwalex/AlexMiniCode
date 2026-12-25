@@ -534,12 +534,11 @@ class RunShellDockerEnvTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
-                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
-                    success, output = run_shell(
-                        "sh -c 'echo out; echo err >&2; exit 3'",
-                        "run-capture-conflict",
-                        force_host=True,
-                    )
+                success, output = run_shell(
+                    "sh -c 'echo out; echo err >&2; exit 3'",
+                    "run-capture-conflict",
+                    force_host=True,
+                )
         self.assertFalse(success)
         self.assertNotIn("stdout and stderr arguments may not be used with capture_output", output)
         self.assertIn("out", output)
@@ -553,12 +552,11 @@ class RunShellDockerEnvTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
-                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
-                    success, output = run_shell(
-                        "printf 'hello\\n'",
-                        "run-capture-ok",
-                        force_host=True,
-                    )
+                success, output = run_shell(
+                    "printf 'hello\\n'",
+                    "run-capture-ok",
+                    force_host=True,
+                )
         self.assertTrue(success)
         self.assertIn("hello", output)
         self.assertNotIn("[exit code", output)
@@ -573,19 +571,18 @@ class RunShellDockerEnvTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(run_shell.__globals__["CFG"], "PROJECT_ROOT", tmp):
-                with mock.patch.object(run_shell.__globals__["CFG"], "RUNS_DIR", tmp):
 
-                    def run_long():
-                        return run_shell("sleep 30", "run-long", force_host=True)
+                def run_long():
+                    return run_shell("sleep 30", "run-long", force_host=True)
 
-                    import threading
+                import threading
 
-                    thread = threading.Thread(target=run_long)
-                    thread.start()
-                    time.sleep(0.3)
-                    ok, msg = terminate_active_shell_runs(grace_seconds=0.5)
-                    thread.join(timeout=10)
-                    self.assertTrue(ok, msg)
+                thread = threading.Thread(target=run_long)
+                thread.start()
+                time.sleep(0.3)
+                ok, msg = terminate_active_shell_runs(grace_seconds=0.5)
+                thread.join(timeout=10)
+                self.assertTrue(ok, msg)
 
         self.assertFalse(thread.is_alive())
 

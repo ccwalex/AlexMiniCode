@@ -75,9 +75,7 @@ class ConflictDebugTests(unittest.TestCase):
             },
         ), patch.object(
             task_module, "execute_debug_v2"
-        ) as debug, patch.object(
-            task_module, "append_run"
-        ):
+        ) as debug:
             result = task_module.run_task_v2("task", max_iterations=3)
 
         self.assertFalse(result["success"])

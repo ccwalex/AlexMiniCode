@@ -29,7 +29,6 @@ MODULE_METADATA = {
         "OPENCODE_GO_BASE_URL": "str",
         "AGENT_VERSION": "str",
         "PROJECT_ROOT": "str",
-        "RUNS_DIR": "str",
         "MODEL_OPTIONS": "list",
         "EFFORT_OPTIONS": "list",
         "DEFAULT_MODEL": "str",
@@ -104,7 +103,6 @@ class CFG:
     LLM_FEEDBACK_MAX_CHARS = 200000
     LLM_CONTEXT_MAX_CHARS_PER_FILE = 60000
     LLM_CONTEXT_MAX_CHARS_PER_SHELL = 30000
-    RUNS_DIR = os.path.join(PROJECT_ROOT, "runs")
     VERIFIER_FALLBACK_PROVIDER = "gemini"
     VERIFIER_FALLBACK_MODEL = "gemini-3.5-flash"
     METAWRITER_MODEL = "deepseek-v4-flash"
@@ -133,7 +131,6 @@ class CFG:
             ),
             "AGENT_VERSION": cls.AGENT_VERSION,
             "PROJECT_ROOT": cls.PROJECT_ROOT,
-            "RUNS_DIR": cls.RUNS_DIR,
             "MODEL_OPTIONS": list(cls.MODEL_OPTIONS),
             "EFFORT_OPTIONS": list(cls.EFFORT_OPTIONS),
             "DEFAULT_MODEL": cls.DEFAULT_MODEL,

@@ -25,6 +25,10 @@ MODULE_METADATA = {
 AGENT_IGNORE_ENTRIES = (
     "agent/",
     "agent_memory/",
+    "__pycache__/",
+    "**/__pycache__/",
+    ".ipynb_checkpoints/",
+    "**/.ipynb_checkpoints/",
 )
 AGENT_IGNORE_SECTION = "# Agent harness and runtime memory"
 

@@ -24,7 +24,6 @@ def main():
     original_parse_api_plan = rt2.parse_api_plan
     original_execute_api_plan = rt2.execute_api_plan
     original_execute_debug_v2 = rt2.execute_debug_v2
-    original_append_run = rt2.append_run
     original_preflight = opencode_registry.maybe_preflight_opencode_role_models
 
     # Keep this smoke test offline: role-model preflight may hit the network.
@@ -32,7 +31,6 @@ def main():
 
     state = {
         "execute_count": 0,
-        "append_count": 0,
     }
 
     def fake_rewrite_task(*args, **kwargs):
@@ -105,16 +103,12 @@ def main():
     def fake_execute_debug_v2(*args, **kwargs):
         raise AssertionError("execute_debug_v2 should not be called in this smoke test")
 
-    def fake_append_run(task, result):
-        state["append_count"] += 1
-
     rt2.rewrite_task = fake_rewrite_task
     rt2.build_prompt_v2 = fake_build_prompt_v2
     rt2.call_llm_role = fake_call_llm_role
     rt2.parse_api_plan = fake_parse_api_plan
     rt2.execute_api_plan = fake_execute_api_plan
     rt2.execute_debug_v2 = fake_execute_debug_v2
-    rt2.append_run = fake_append_run
 
     try:
         result = rt2.run_task_v2(
@@ -133,7 +127,6 @@ def main():
         assert result["success"] is True, result
         assert result["status"] == "done", result
         assert state["execute_count"] == 1, state
-        assert state["append_count"] == 1, state
 
         print("TEST_RUN_TASK_V2_MOCK PASSED")
 
@@ -144,7 +137,6 @@ def main():
         rt2.parse_api_plan = original_parse_api_plan
         rt2.execute_api_plan = original_execute_api_plan
         rt2.execute_debug_v2 = original_execute_debug_v2
-        rt2.append_run = original_append_run
         opencode_registry.maybe_preflight_opencode_role_models = original_preflight
 
 

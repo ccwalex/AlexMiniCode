@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """Gen2 web GUI with job queue, background runners, tracked-folder registry contexts, file-tree injection, logs, and git."""
-import argparse, json, os, shutil, signal, subprocess, sys, threading, time, uuid
+import sys
+
+# Keep __pycache__ out of the agent tree and the user's project. This must be
+# set before any local import, and it propagates to worker/subagent processes
+# and to every /shell child through the inherited environment.
+sys.dont_write_bytecode = True
+import os
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+import argparse, json, shutil, signal, subprocess, threading, time, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

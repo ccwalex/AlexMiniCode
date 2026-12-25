@@ -9,6 +9,11 @@ import sys
 import traceback
 from pathlib import Path
 
+# Do not scatter __pycache__ into the agent tree or the project; inherited by
+# every /shell child process.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 
 def _json_safe(value):
     if value is None or isinstance(value, (str, int, float, bool)):

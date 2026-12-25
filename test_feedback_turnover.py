@@ -53,7 +53,6 @@ def main():
     original_call_llm_role = rt2.call_llm_role
     original_execute_api_plan = rt2.execute_api_plan
     original_execute_debug_v2 = rt2.execute_debug_v2
-    original_append_run = rt2.append_run
     original_preflight = opencode_registry.maybe_preflight_opencode_role_models
 
     prompts = []
@@ -131,15 +130,11 @@ def main():
     def fake_execute_debug_v2(*args, **kwargs):
         raise AssertionError("execute_debug_v2 should not run in the turnover test")
 
-    def fake_append_run(task, output):
-        pass
-
     rt2.rewrite_task = fake_rewrite_task
     rt2.build_prompt_v2 = fake_build_prompt_v2
     rt2.call_llm_role = fake_call_llm_role
     rt2.execute_api_plan = fake_execute_api_plan
     rt2.execute_debug_v2 = fake_execute_debug_v2
-    rt2.append_run = fake_append_run
     opencode_registry.maybe_preflight_opencode_role_models = lambda: None
 
     try:
@@ -175,7 +170,6 @@ def main():
         rt2.call_llm_role = original_call_llm_role
         rt2.execute_api_plan = original_execute_api_plan
         rt2.execute_debug_v2 = original_execute_debug_v2
-        rt2.append_run = original_append_run
         opencode_registry.maybe_preflight_opencode_role_models = original_preflight
         if saved_env is not None:
             os.environ["GEN2_SHELL_FEEDBACK_CONTEXT"] = saved_env

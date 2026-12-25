@@ -35,7 +35,6 @@ your-project/
 │   ├── reasoning/
 │   ├── execution/
 │   └── jobs/
-└── runs/                   # Optional run artifacts
 ```
 
 When you clone this repo, place its contents in `your-project/agent/`. Copy or initialize `agent_memory/` at the project root before running tasks.

@@ -62,7 +62,6 @@ from job_continuity import (
 from plugins.background_context_plugin import rewrite_task
 from scratchpad import Scratchpad
 from run_state import RunState
-from append_run import append_run
 from preview import preview
 from model_config import get_role_config, job_llm_config_scope, normalize_llm_source, role_override_scope
 from opencode_session import opencode_job_scope, opencode_session_scope, session_for
@@ -109,13 +108,6 @@ def _mark_completed(run_state, success):
             run_state.mark_completed(success=success)
         except Exception:
             pass
-
-
-def _append_run_safe(task, output):
-    try:
-        append_run(task, output)
-    except Exception:
-        pass
 
 
 def _append_bounded(current, addition, max_chars=60000):
@@ -757,7 +749,6 @@ def _run_task_v2(
             print(f"\n{reason}")
 
             _mark_completed(run_state, True)
-            _append_run_safe(task, outputs)
 
             return {
                 "success": True,
@@ -796,7 +787,6 @@ def _run_task_v2(
             print(f"\n{reason}")
 
             _mark_completed(run_state, False)
-            _append_run_safe(task, outputs)
 
             return {
                 "success": False,
@@ -836,7 +826,6 @@ def _run_task_v2(
                     },
                 )
                 _mark_completed(run_state, False)
-                _append_run_safe(task, outputs)
 
                 return {
                     "success": False,
@@ -933,7 +922,6 @@ def _run_task_v2(
                     print(f"\n{reason}")
 
                     _mark_completed(run_state, False)
-                    _append_run_safe(task, outputs)
 
                     return {
                         "success": False,
@@ -1076,7 +1064,6 @@ def _run_task_v2(
                         print(f"\n{reason}")
 
                         _mark_completed(run_state, True)
-                        _append_run_safe(task, outputs)
 
                         return {
                             "success": True,
@@ -1125,7 +1112,6 @@ def _run_task_v2(
                         print(f"\n{reason}")
 
                         _mark_completed(run_state, False)
-                        _append_run_safe(task, outputs)
 
                         return {
                             "success": False,
@@ -1181,13 +1167,11 @@ if __name__ == "__main__":
     original_parse_api_plan = parse_api_plan
     original_execute_api_plan = execute_api_plan
     original_execute_debug_v2 = execute_debug_v2
-    original_append_run = append_run
 
     call_counter = {
         "parse": 0,
         "execute": 0,
         "debug": 0,
-        "append": 0,
     }
 
     def fake_rewrite_task(*args, **kwargs):
@@ -1233,15 +1217,11 @@ if __name__ == "__main__":
             "error": None,
         }
 
-    def fake_append_run(task, result):
-        call_counter["append"] += 1
-
     globals()["rewrite_task"] = fake_rewrite_task
     globals()["build_prompt_v2"] = fake_build_prompt_v2
     globals()["call_llm_role"] = fake_call_llm
     globals()["parse_api_plan"] = fake_parse_success
     globals()["execute_api_plan"] = fake_execute_done
-    globals()["append_run"] = fake_append_run
 
     result = run_task_v2("demo direct done", max_iterations=3)
     assert result["success"] is True, result
@@ -1511,6 +1491,5 @@ if __name__ == "__main__":
     globals()["parse_api_plan"] = original_parse_api_plan
     globals()["execute_api_plan"] = original_execute_api_plan
     globals()["execute_debug_v2"] = original_execute_debug_v2
-    globals()["append_run"] = original_append_run
 
     print("RUN_TASK_V2 SELF TEST PASSED")

@@ -36,8 +36,6 @@ def ensure_memory_files():
 
         "agent_memory/reasoning/llm_memory.json": [],
         "agent_memory/reasoning/failures.md": "",
-
-        "agent_memory/execution/recent_runs.json": []
     }
 
     for rel_path, default_content in defaults.items():

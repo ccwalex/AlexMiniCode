@@ -9,6 +9,11 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Do not scatter __pycache__ into the agent tree or the project; inherited by
+# every /shell child process.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()

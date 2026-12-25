@@ -12,13 +12,13 @@ from docker_exec import get_shell_execution_from_env, maybe_remap_shell_output, 
 MODULE_METADATA = {
     "name": "run_shell",
     "type": "function",
-    "description": "Execute an approved shell command from the project root, capture output, and write a run log.",
+    "description": "Execute an approved shell command from the project root and capture its combined output.",
     "functions": [
         {
             "name": "run_shell",
             "inputs": {
                 "cmd": "str shell command approved by verifier",
-                "run_id": "str or int identifier used to name the run log file",
+                "run_id": "str or int identifier kept for call-site compatibility; not written to disk",
             },
             "outputs": "tuple (bool, str) where bool indicates command success and str contains combined stdout/stderr or exception text",
         },
@@ -136,11 +136,13 @@ def run_shell(cmd, run_id, force_host=False):
     Behavior:
     - normalizes python3 command prefix to python
     - captures stdout/stderr (merged)
-    - writes combined output to runs/{run_id}.log
     - returns (success, output)
 
     No hard timeout is applied because project commands may include
     long-running DL training, evaluation, preprocessing, or benchmark runs.
+
+    `run_id` is accepted for call-site compatibility and is not persisted;
+    the caller (RunState) keeps the captured output in memory.
     """
 
     cmd = re.sub(
@@ -155,20 +157,24 @@ def run_shell(cmd, run_id, force_host=False):
     target = "host" if force_host else "docker-or-host"
     print(f"\n[EXEC CMD] ({target}) {cmd}")
 
-    log_path = os.path.join(CFG.RUNS_DIR, f"{run_id}.log")
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-
     container = None
     if not force_host:
         spec = get_shell_execution_from_env()
         if spec.get("mode") == "docker":
             container = str(spec.get("container") or "").strip() or None
 
+    # Keep __pycache__ out of the project when the agent runs commands that
+    # import project modules. Entry points already export this; setting it here
+    # also covers in-process callers such as a library-style run_task_v2.
+    child_env = os.environ.copy()
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
     try:
         proc = subprocess.Popen(
             cmd,
             shell=True,
             cwd=CFG.PROJECT_ROOT,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -198,17 +204,11 @@ def run_shell(cmd, run_id, force_host=False):
             if returncode != 0:
                 print(f"[exit code {returncode}]")
 
-        with open(log_path, "w") as f:
-            f.write(output)
-
         success = returncode == 0
         return success, output
 
     except Exception as e:
         output = str(e)
         print("\n❌ EXCEPTION:", output)
-
-        with open(log_path, "w") as f:
-            f.write(output)
 
         return False, output

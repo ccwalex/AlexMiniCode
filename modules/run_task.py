@@ -17,7 +17,6 @@ from write_file import write_file
 from write_llm_memory import write_llm_memory
 from run_shell import run_shell
 from execute_debug import execute_debug
-from append_run import append_run
 
 
 MODULE_METADATA = {
@@ -561,13 +560,11 @@ Debug outputs collected before failure:
 
             print("\nPlan completed successfully after debug")
 
-            append_run(task, collected_outputs)
             return
 
         if not execution_failed:
             print("\nPlan completed successfully")
 
-            append_run(task, collected_outputs)
             return
 
     print("\nTask ended without completion")

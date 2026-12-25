@@ -1,5 +1,11 @@
 import os
 import sys
+
+# Keep __pycache__ out of the agent tree and the user's project; this must run
+# before any local import and is inherited by every /shell child.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 from pathlib import Path
 
 

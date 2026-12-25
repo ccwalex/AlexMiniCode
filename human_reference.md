@@ -5,7 +5,6 @@ project
 - agent/code/module
 - agent/frontend/src
 - agent_memory/
-- runs/
 - frontend html
 - code or other project data dir
 where agent folder holds its own code/module
@@ -29,9 +28,6 @@ agent_memory/
   reasoning/
     llm_memory.json
     failures.md
-
-  execution/
-    recent_runs.json
 
 
 multi-dir module tracking: tracking.json contains path to tracked module folder and type of code: python or typescript / nodejs

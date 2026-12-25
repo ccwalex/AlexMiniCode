@@ -700,9 +700,7 @@ class SubagentDelegationTests(unittest.TestCase):
             },
         ), patch.object(
             task_module, "execute_debug_v2"
-        ) as debug, patch.object(
-            task_module, "append_run"
-        ):
+        ) as debug:
             result = task_module.run_task_v2(
                 "delegated task",
                 max_iterations=3,
@@ -775,8 +773,6 @@ class SubagentDelegationTests(unittest.TestCase):
             return_value={"success": True, "calls": [{"url": "/done", "payload": {}}]},
         ), patch.object(
             task_module, "execute_api_plan", side_effect=fake_execute
-        ), patch.object(
-            task_module, "append_run"
         ):
             result = task_module.run_task_v2(
                 "task",
@@ -1208,8 +1204,6 @@ class SubagentDelegationTests(unittest.TestCase):
                 task_module, "execute_api_plan", side_effect=fake_execute_api_plan
             ), patch.object(
                 task_module, "refresh_read_cache", lambda cache: cache
-            ), patch.object(
-                task_module, "append_run", lambda *a, **k: None
             ), patch.object(
                 opencode_registry,
                 "maybe_preflight_opencode_role_models",
