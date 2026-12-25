@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 from build_shell_verifier_prompt import build_shell_verifier_prompt
 from docker_exec import docker_shell_policy
 from call_llm import call_llm_role
@@ -82,13 +83,15 @@ def is_safe_inspection_command(cmd):
     return False
 
 _ALWAYS_DANGEROUS_PATTERNS = [
-    r"rm\s+-rf\s+/",
+    r"rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+|-[a-zA-Z]*r[a-zA-Z]*\s+)*\s*/",
     r"\bmkfs\b",
     r"\bshutdown\b",
     r"\breboot\b",
     r"\bdd\s+if=",
     r"chmod\s+-r\s+777\s+/",
 ]
+_SUBSTITUTION_MARKERS = ("$(", "`", "${")
+_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:;|&&|\|\||\|)\s*")
 _HOST_SYSTEM_PATTERNS = [
     r"\bsudo\b",
 ]
@@ -101,6 +104,63 @@ _LEADING_SYSTEM_BIN_RE = re.compile(
 
 def _cmd_without_leading_system_binaries(cmd):
     return _LEADING_SYSTEM_BIN_RE.sub(r"\1", str(cmd or ""))
+
+
+def has_command_substitution(cmd):
+    text = str(cmd or "")
+    return any(marker in text for marker in _SUBSTITUTION_MARKERS)
+
+
+def _shell_segments(cmd):
+    text = str(cmd or "").strip()
+    if not text:
+        return []
+    return [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(text) if seg.strip()]
+
+
+def _argv0(segment):
+    segment = str(segment or "").strip()
+    if not segment:
+        return ""
+    try:
+        parts = shlex.split(segment, posix=True)
+    except ValueError:
+        parts = segment.split()
+    return (parts[0] if parts else "").lower()
+
+
+def _segment_is_dangerous(segment, *, allow_container_system_ops=False):
+    if is_obviously_dangerous_shell(segment, allow_container_system_ops=allow_container_system_ops):
+        return True
+    try:
+        parts = shlex.split(segment, posix=True)
+    except ValueError:
+        parts = segment.split()
+    if not parts:
+        return False
+    base = parts[0].lower()
+    if base in ("rm", "unlink"):
+        return True
+    if base == "find":
+        joined = " ".join(parts).lower()
+        if "-delete" in joined or "-exec" in joined:
+            return True
+    return False
+
+
+def _classify_segment(segment, *, allow_container_system_ops=False):
+    if _segment_is_dangerous(segment, allow_container_system_ops=allow_container_system_ops):
+        return "dangerous"
+    if is_safe_inspection_command(segment):
+        return "inspection"
+    if is_project_local_validation_command(segment):
+        return "validation"
+    if has_shell_redirection(segment):
+        return "mutation"
+    base = _argv0(segment)
+    if base in ("rm", "mv", "cp", "touch", "mkdir", "chmod", "chown", "unlink"):
+        return "mutation"
+    return "unknown"
 
 
 def shell_runs_in_container(docker_policy):
@@ -139,21 +199,16 @@ def is_project_local_validation_command(cmd):
     return False
 
 def classify_shell_command(cmd, *, allow_container_system_ops=False):
-    if is_obviously_dangerous_shell(cmd, allow_container_system_ops=allow_container_system_ops):
-        return "dangerous"
-    if is_safe_inspection_command(cmd):
-        return "inspection"
-    if is_project_local_validation_command(cmd):
-        return "validation"
-    if has_shell_redirection(cmd):
-        return "mutation"
-    
-    mutations = ["rm ", "mv ", "cp ", "touch ", "mkdir ", "chmod ", "chown "]
-    for m in mutations:
-        if cmd.strip().startswith(m):
-            return "mutation"
-            
-    return "unknown"
+    segments = _shell_segments(cmd) or [str(cmd or "").strip()]
+    order = {"dangerous": 4, "mutation": 3, "unknown": 2, "validation": 1, "inspection": 0}
+    worst = "inspection"
+    for segment in segments:
+        kind = _classify_segment(
+            segment, allow_container_system_ops=allow_container_system_ops
+        )
+        if order.get(kind, 0) > order.get(worst, 0):
+            worst = kind
+    return worst
 
 def parse_llm_shell_decision(raw):
     if isinstance(raw, dict):
@@ -181,6 +236,14 @@ def shell_verifier(cmd, instruction_prompt="", use_llm=False):
         }
         
     cmd = cmd.strip()
+    if has_command_substitution(cmd):
+        return {
+            "approved": False,
+            "reason": "Shell command substitution is not allowed.",
+            "command": None,
+            "is_inspection": False,
+            "risk_level": "high",
+        }
     docker_policy = docker_shell_policy(cmd)
     if not docker_policy.get("allowed"):
         return {

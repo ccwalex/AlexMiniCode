@@ -81,7 +81,14 @@ def _parse_llm_write_decision(resp, content, content_hash, metadata):
     return None
 
 
-def verify_write(path, content, modules_override=None, read_cache=None, use_llm=False):
+def verify_write(
+    path,
+    content,
+    modules_override=None,
+    read_cache=None,
+    use_llm=False,
+    allow_llm_escalation=False,
+):
     if not isinstance(path, str) or not path.strip():
         return {
             "approved": False,
@@ -106,7 +113,7 @@ def verify_write(path, content, modules_override=None, read_cache=None, use_llm=
     metadata = None
 
     det = deterministic_code_check(path, content)
-    if not det.get("approved") and not det.get("escalate"):
+    if not det.get("approved"):
         return {
             "approved": False,
             "reason": det.get("reason", "Deterministic code check failed."),
@@ -117,7 +124,7 @@ def verify_write(path, content, modules_override=None, read_cache=None, use_llm=
             "verify_mode": _verify_mode(False),
         }
 
-    force_llm = bool(det.get("escalate")) or det.get("status") == "uncovered"
+    force_llm = bool(allow_llm_escalation) and bool(det.get("escalate"))
     llm_used = False
     if use_llm or force_llm:
         llm_used = True
@@ -141,13 +148,17 @@ def verify_write(path, content, modules_override=None, read_cache=None, use_llm=
                     "verify_mode": _verify_mode(True),
                 }
             
+    reason = det.get("reason") or "Passed all deterministic checks."
+    if not llm_used and det.get("warnings"):
+        reason = reason
     return {
         "approved": True,
-        "reason": "Passed all deterministic checks." if not llm_used else "Passed LLM verification.",
+        "reason": reason if not llm_used else "Passed LLM verification.",
         "content": content,
         "content_hash": content_hash,
         "metadata": metadata,
         "verify_mode": _verify_mode(llm_used),
+        "warnings": det.get("warnings") or [],
     }
 
 if __name__ == "__main__":
@@ -205,20 +216,21 @@ if __name__ == "__main__":
 
     _verify_write = sys.modules[__name__]
     with patch.object(_checker, "_get_check_source", return_value=_fake_uncovered):
-        with patch.object(
-            _verify_write,
-            "_llm_verify_write",
-            return_value={"approved": True, "reason": "ok"},
-        ):
-            escalated = verify_write("code/example.py", "x = mystery()\n", use_llm=False)
-            assert escalated["approved"] is True
+        advisory = verify_write("code/example.py", "x = mystery()\n", use_llm=False)
+        assert advisory["approved"] is True
+        assert advisory["verify_mode"] == "deterministic"
 
         with patch.object(
             _verify_write,
             "_llm_verify_write",
             return_value={"approved": False, "reason": "bad"},
         ):
-            rejected = verify_write("code/example.py", "x = mystery()\n", use_llm=False)
+            rejected = verify_write(
+                "code/example.py",
+                "x = mystery()\n",
+                use_llm=True,
+                allow_llm_escalation=True,
+            )
             assert rejected["approved"] is False
 
     print("VERIFY_WRITE SELF TEST PASSED")

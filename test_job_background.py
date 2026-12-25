@@ -9,6 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gen2_web_gui_tracked as gui
+from modules import job_store
 
 
 class _Proc:
@@ -23,11 +24,11 @@ class JobBackgroundTests(unittest.TestCase):
         self.alive_pids = set()
         self.term_calls = []
         self.patches = [
-            patch.object(gui, "memory_dir", return_value=self.memory),
-            patch.object(gui, "project_root", return_value=ROOT),
-            patch.object(gui, "worker_script", return_value=Path(__file__)),
+            patch.object(job_store, "memory_dir", return_value=self.memory),
+            patch.object(job_store, "project_root", return_value=ROOT),
+            patch.object(job_store, "worker_script", return_value=Path(__file__)),
             patch.object(gui, "terminate_process_group", side_effect=self._term),
-            patch.object(gui, "alive", side_effect=self._alive),
+            patch.object(job_store, "alive", side_effect=self._alive),
         ]
         for p in self.patches:
             p.start()
@@ -90,7 +91,7 @@ class JobBackgroundTests(unittest.TestCase):
         self._set_current("job_b", 222)
         gui.background_current_job()
         queued = gui.create_job({"task": "next", "original_prompt": "next"})
-        with patch.object(gui.subprocess, "Popen", return_value=_Proc(333)) as popen:
+        with patch.object(job_store.subprocess, "Popen", return_value=_Proc(333)) as popen:
             started = gui.start_next()
         self.assertTrue(started["started"])
         popen.assert_called_once()
@@ -188,7 +189,7 @@ class JobBackgroundTests(unittest.TestCase):
             ]
         )
         gui.create_job({"task": "third", "original_prompt": "third"})
-        with patch.object(gui, "MAX_PARALLEL_JOBS", 2):
+        with patch.object(job_store, "MAX_PARALLEL_JOBS", 2):
             started = gui.start_next()
         self.assertFalse(started["started"])
         self.assertEqual(started["reason"], "parallel job limit")
@@ -231,7 +232,7 @@ class JobBackgroundTests(unittest.TestCase):
         self._set_current("job_fg", 100)
         queued = gui.create_job({"task": "q", "original_prompt": "q"})
         leftover = gui.create_job({"task": "q2", "original_prompt": "q2"})
-        with patch.object(gui.subprocess, "Popen", side_effect=self._popen_side_effect([501])):
+        with patch.object(job_store.subprocess, "Popen", side_effect=self._popen_side_effect([501])):
             result = gui.start_queued_jobs_parallel({"job_ids": [queued]})
         self.assertEqual(result["started_count"], 1)
         self.assertEqual(result["started"][0]["slot"], "background")
@@ -244,7 +245,7 @@ class JobBackgroundTests(unittest.TestCase):
     def test_start_selected_parallel_fills_empty_current(self):
         first = gui.create_job({"task": "a", "original_prompt": "a"})
         second = gui.create_job({"task": "b", "original_prompt": "b"})
-        with patch.object(gui.subprocess, "Popen", side_effect=self._popen_side_effect([601, 602])):
+        with patch.object(job_store.subprocess, "Popen", side_effect=self._popen_side_effect([601, 602])):
             result = gui.start_queued_jobs_parallel({"job_ids": [first, second]})
         self.assertEqual(result["started_count"], 2)
         self.assertEqual(gui.load_current().get("job_id"), first)
@@ -264,7 +265,7 @@ class JobBackgroundTests(unittest.TestCase):
     def test_start_selected_parallel_respects_cap(self):
         self._set_current("job_fg", 100)
         queued = gui.create_job({"task": "q", "original_prompt": "q"})
-        with patch.object(gui, "MAX_PARALLEL_JOBS", 1):
+        with patch.object(job_store, "MAX_PARALLEL_JOBS", 1):
             result = gui.start_queued_jobs_parallel({"job_ids": [queued]})
         self.assertEqual(result["started_count"], 0)
         self.assertEqual(result["skipped"][0]["reason"], "parallel job limit")

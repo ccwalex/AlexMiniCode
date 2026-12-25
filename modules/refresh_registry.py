@@ -386,7 +386,9 @@ def run_registry_metadata_pass(overwrite=False, summary_verb="refreshed"):
                     scanned += 1
 
                     try:
-                        rel_file_path = os.path.relpath(abs_file_path, CFG.PROJECT_ROOT)
+                        project_root_real = os.path.realpath(CFG.PROJECT_ROOT)
+                        abs_file_real = os.path.realpath(abs_file_path)
+                        rel_file_path = os.path.relpath(abs_file_real, project_root_real)
                         rel_file_path = rel_file_path.replace("\\", "/")
 
                         rel_path_in_folder = os.path.relpath(abs_file_path, abs_folder_path)

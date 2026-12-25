@@ -1,7 +1,9 @@
 import ast
 import hashlib
 import json
+import os
 
+from cfg import CFG
 from call_llm import call_llm_role
 from opencode_session import universal_session
 from structured_llm_retry import call_llm_role_with_parse_retry, is_valid_verifier_response
@@ -35,6 +37,23 @@ MODULE_METADATA = {
         }
     ]
 }
+
+
+def read_memory_text(rel_path, default=""):
+    full = os.path.join(CFG.PROJECT_ROOT, rel_path)
+    try:
+        with open(full, "r", encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return default
+
+
+def render_json_or_text(obj):
+    if obj is None:
+        return ""
+    if isinstance(obj, str):
+        return obj
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def _extract_json_obj(resp):
@@ -72,14 +91,21 @@ def _extract_json_obj(resp):
     return None
 
 
-def _llm_verify_final_content(path, original_source, reconstructed_source, code_type):
+def _llm_verify_final_content(
+    path,
+    original_source,
+    reconstructed_source,
+    code_type,
+    *,
+    modules_override=None,
+    file_context_override=None,
+    registry_context_override=None,
+):
     def load_modules_context():
         if registry_context_override is not None:
             return render_json_or_text(registry_context_override)
-
         if modules_override is not None:
             return render_json_or_text(modules_override)
-
         return read_memory_text("agent_memory/core/metadata.json")
 
     def load_file_context():
@@ -87,6 +113,7 @@ def _llm_verify_final_content(path, original_source, reconstructed_source, code_
             return ""
         return render_json_or_text(file_context_override)
 
+    _ = load_file_context()
     principles = read_memory_text("agent_memory/core/principles.md")
     modules = load_modules_context()
     memory = read_memory_text("agent_memory/reasoning/llm_memory.json")
@@ -355,6 +382,7 @@ def verify_edit(
     baseline_cache=None,
     block_table=None,
     allow_symbol_removal=False,
+    allow_llm_escalation=False,
 ):
     """
     Content-only verification for final file content after edit.
@@ -426,7 +454,7 @@ def verify_edit(
             reconstructed_source,
             baseline_findings,
         )
-        if not det.get("approved") and not det.get("escalate"):
+        if not det.get("approved"):
             return {
                 "approved": False,
                 "reason": det.get("reason", "Deterministic code check failed."),
@@ -435,15 +463,24 @@ def verify_edit(
                 "verify_mode": _verify_mode(False),
             }
     else:
-        det = {"approved": True, "escalate": False, "status": "skipped"}
+        det = deterministic_code_check(path, reconstructed_source)
+        if not det.get("approved"):
+            return {
+                "approved": False,
+                "reason": det.get("reason", "Deterministic code check failed."),
+                "content": reconstructed_source,
+                "checker_status": det.get("status"),
+                "verify_mode": _verify_mode(False),
+            }
 
-    force_llm = bool(det.get("escalate")) or det.get("status") == "uncovered"
+    force_llm = bool(allow_llm_escalation) and bool(det.get("escalate"))
     if not use_llm and not force_llm:
         return {
             "approved": True,
-            "reason": "Passed deterministic content verification.",
+            "reason": det.get("reason", "Passed deterministic content verification."),
             "content": reconstructed_source,
             "verify_mode": _verify_mode(False),
+            "warnings": det.get("warnings") or [],
         }
 
     try:
@@ -581,6 +618,7 @@ if __name__ == "__main__":
             "def foo():\n    x = mystery()\n    y = mystery()\n    return 2\n"
         )
         bad_new = verify_edit("code/example.py", preexisting, new_call, use_llm=False)
-        assert bad_new["approved"] is False, bad_new
+        assert bad_new["approved"] is True, bad_new
+        assert bad_new.get("warnings"), bad_new
 
     print("VERIFY_EDIT SELF TEST PASSED")

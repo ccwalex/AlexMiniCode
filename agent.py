@@ -85,7 +85,18 @@ def run_task(
     )
 
 
-def launch_web(host="127.0.0.1", port=7860):
+def start_daemon(scheduler_interval=2.0):
+    """
+    Run the Gen2 job queue scheduler without the web GUI.
+
+    Equivalent to: python agent/gen2_web_gui_tracked.py --headless
+    """
+    from gen2_web_gui_tracked import run_headless
+
+    return run_headless(scheduler_interval=scheduler_interval)
+
+
+def launch_web(host="127.0.0.1", port=7860, scheduler_interval=2.0):
     """
     Launch future web GUI.
 
@@ -94,16 +105,9 @@ def launch_web(host="127.0.0.1", port=7860):
     - source_dir/gen2_web_gui.py
     """
 
-    try:
-        from web.gen2_web_gui import run_server
-    except Exception:
-        from gen2_web_gui import run_server
+    from gen2_web_gui_tracked import run_server
 
-    return run_server(
-        host=host,
-        port=port,
-        project_root=str(PROJECT_ROOT),
-    )
+    return run_server(host=host, port=port, scheduler_interval=scheduler_interval)
 
 
 def paths():

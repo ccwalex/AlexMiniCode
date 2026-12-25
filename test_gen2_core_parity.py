@@ -1,0 +1,84 @@
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "modules"))
+
+from build_block_table import build_block_table  # noqa: E402
+from deterministic_code_checker import deterministic_code_check  # noqa: E402
+import gen2_core  # noqa: E402
+
+
+@unittest.skipUnless(gen2_core.binary_path(), "gen2-core binary not built")
+class Gen2CoreParityTests(unittest.TestCase):
+    def _invoke(self, subcommand: str, payload: dict) -> dict:
+        binary = gen2_core.binary_path()
+        proc = subprocess.run(
+            [str(binary), subcommand],
+            input=json.dumps(payload).encode("utf-8"),
+            capture_output=True,
+            check=False,
+            env={
+                **os.environ,
+                "GEN2_MODULES": str(ROOT / "modules"),
+            },
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=proc.stderr.decode("utf-8", errors="replace"),
+        )
+        return json.loads(proc.stdout.decode("utf-8"))
+
+    def test_json_check_matches_python(self):
+        bad = '{"a": 1,,}'
+        py = deterministic_code_check("cfg.json", bad)
+        rust = gen2_core.deterministic_check_core("cfg.json", bad)
+        self.assertIsInstance(rust, dict)
+        self.assertEqual(py.get("approved"), rust.get("approved"))
+        self.assertEqual(py.get("status"), "error")
+        self.assertFalse(rust.get("approved"))
+
+        good = json.dumps({"a": 1})
+        py_ok = deterministic_code_check("cfg.json", good)
+        rust_ok = gen2_core.deterministic_check_core("cfg.json", good)
+        self.assertTrue(py_ok.get("approved"))
+        self.assertTrue(rust_ok.get("approved"))
+
+    def test_yaml_check_matches_python(self):
+        sample = "a: 1\n"
+        py = deterministic_code_check("x.yaml", sample)
+        if py.get("status") == "skipped":
+            self.skipTest("PyYAML not installed; Python YAML check skipped")
+        rust = self._invoke("check", {"path": "x.yaml", "content": sample})
+        self.assertEqual(py.get("approved"), rust.get("approved"))
+
+        bad = "a: [1,\n"
+        py_bad = deterministic_code_check("x.yaml", bad)
+        rust_bad = self._invoke("check", {"path": "x.yaml", "content": bad})
+        self.assertEqual(py_bad.get("approved"), rust_bad.get("approved"))
+        self.assertFalse(rust_bad.get("approved"))
+
+    def test_block_table_matches_python(self):
+        source = "def foo():\n    return 1\n"
+        py_blocks = build_block_table(source, "t.py", "py", 10, 1)
+        rust = self._invoke(
+            "block-table",
+            {
+                "source": source,
+                "path": "t.py",
+                "code_type": "py",
+                "max_depth": 10,
+                "min_chunk_lines": 1,
+            },
+        )
+        self.assertTrue(rust.get("success"), rust)
+        self.assertEqual(py_blocks, rust.get("blocks"))
+
+
+if __name__ == "__main__":
+    unittest.main()

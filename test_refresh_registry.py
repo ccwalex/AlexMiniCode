@@ -68,8 +68,13 @@ class RegistryPassTests(unittest.TestCase):
         def fake_meta_writer(metadata, path, content=None):
             return None
 
+        import cfg
+        import meta_writer
+
         self.patches = [
             patch.object(refresh_registry.CFG, "PROJECT_ROOT", self.root),
+            patch.object(cfg.CFG, "PROJECT_ROOT", self.root),
+            patch.object(meta_writer.CFG, "PROJECT_ROOT", self.root),
             patch.object(refresh_registry, "TrackFolders", lambda: FakeTrackFolders(self.folders)),
             patch.object(refresh_registry, "read_file", fake_read_file),
             patch.object(refresh_registry, "meta_caller", fake_meta_caller),
@@ -77,8 +82,6 @@ class RegistryPassTests(unittest.TestCase):
         ]
         for p in self.patches:
             p.start()
-
-        import meta_writer
 
         with open(self.src_file, "r", encoding="utf-8") as handle:
             source_body = handle.read()
