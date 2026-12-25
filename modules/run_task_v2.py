@@ -43,6 +43,7 @@ from extract_task_context import (
     extract_task_context,
     extract_module_registry_block,
     task_without_attached_context,
+    task_without_file_context,
 )
 from render_file_context import refresh_read_cache, render_file_context
 from build_feedback_context import (
@@ -528,6 +529,12 @@ def _run_task_v2(
     run_state.rewritten_task = task
     persist_rewritten_task_from_env(task)
 
+    # Subagent workers seed read_cache from embedded <file_context> in the
+    # delegated task once; planner prompts get a single copy via file_context arg.
+    planner_task = (
+        task_without_file_context(task) if _subagent_depth() >= 1 else task
+    )
+
     iteration = 0
     feedback_loops = 0
     retries = 0
@@ -598,7 +605,7 @@ def _run_task_v2(
             )
             if memory_inspection:
                 system_prompt, user_prompt = build_memory_inspection_prompts(
-                    task,
+                    planner_task,
                     shell_context,
                     main_scratchpad.read(),
                     iteration=iteration,
@@ -608,7 +615,7 @@ def _run_task_v2(
                 )
             else:
                 system_prompt, user_prompt = build_prompt_v2(
-                    task,
+                    planner_task,
                     shell_context,
                     main_scratchpad.read(),
                     iteration=iteration,
