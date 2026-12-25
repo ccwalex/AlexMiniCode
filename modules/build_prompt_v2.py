@@ -301,6 +301,7 @@ def build_prompt_v2(
         subagent_doc = """
 5. /subagent
 Each call returns a ~4000-char summary. Subagent gets ONLY task (your brief as <delegated_task>), files (<=20 paths as fresh <file_context>), role — never parent read_cache/scratchpad/shell output/notes/prior turns; put every needed fact into task.
+Never paste prior_* blocks (<prior_task>, <prior_scratchpad>, <prior_done_summary>) or live parent <scratchpad loop="main"> text into task.
 role=review: inspection/tracing/comparison/verdicts; may /read more; cannot edit; default for surveys over parent /read; split parallel reviews by area.
 role=implement: LAST RESORT executor for writes; only for fully decided mechanical edits (paths, edits, constraints, verify; zero reasoning); brief = closed checklist; ends /done; after review.
 Parent /write|/edit preferred for code changes; subagent calls last, just before /request_feedback.
