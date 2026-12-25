@@ -504,6 +504,9 @@ class SubagentDelegationTests(unittest.TestCase):
             parent_prompt, _ = prompt_module.build_prompt_v2("task")
         self.assertIn("Subagent gets ONLY task", parent_prompt)
         self.assertIn("never parent read_cache/scratchpad/shell output", parent_prompt)
+        self.assertIn("Never paste prior_* blocks", parent_prompt)
+        self.assertIn("<prior_task>", parent_prompt)
+        self.assertIn('<scratchpad loop="main">', parent_prompt)
         self.assertIn("role=review:", parent_prompt)
         self.assertIn("role=implement:", parent_prompt)
         self.assertIn("default for surveys over parent /read", parent_prompt)
@@ -1047,12 +1050,51 @@ class SubagentDelegationTests(unittest.TestCase):
             os.environ,
             {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
         ):
-            _, child_user = prompt_module.build_prompt_v2("delegated body", iteration=2)
-        self.assertIn("<current_task>", child_user)
+            _, child_user = prompt_module.build_prompt_v2(
+                "delegated body",
+                scratchpad_content="child working note",
+                iteration=2,
+            )
+        self.assertNotIn("<current_task>", child_user)
         self.assertIn("delegated body", child_user)
+        self.assertIn('<scratchpad loop="subagent">', child_user)
+        self.assertIn("child working note", child_user)
         self.assertNotIn("<principles>", child_user)
         self.assertNotIn("<memory>", child_user)
         self.assertNotIn("<standing_context>", child_user)
+
+    def test_child_user_prompt_single_file_context_at_depth_one(self):
+        from modules.extract_task_context import task_without_file_context
+
+        embedded_context = (
+            '<file_context>\n'
+            '<file_1 path="agent/modules/foo.py">\n'
+            "<content>\nprint(1)\n</content>\n"
+            "</file_1>\n"
+            "</file_context>"
+        )
+        delegated_task = (
+            "<delegated_task>Inspect foo</delegated_task>\n"
+            "<delegation_rules>read-only</delegation_rules>\n"
+            f"{embedded_context}"
+        )
+        merged_context = embedded_context
+        stripped_task = task_without_file_context(delegated_task)
+        self.assertNotIn("<file_context>", stripped_task)
+
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
+        ):
+            _, child_user = prompt_module.build_prompt_v2(
+                stripped_task,
+                iteration=2,
+                file_context=merged_context,
+            )
+        self.assertNotIn("<current_task>", child_user)
+        self.assertIn("<delegated_task>Inspect foo</delegated_task>", child_user)
+        self.assertEqual(child_user.count("<file_context>"), 1)
+        self.assertEqual(child_user.count('<file_1 path="agent/modules/foo.py">'), 1)
 
     def test_child_prompts_preserve_essential_semantics(self):
         with patch.dict(
