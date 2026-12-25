@@ -234,7 +234,7 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
         shared += (
             "You are read-only: inspect with /read and /shell; never write or edit files.\n"
             "End every inspection turn with /request_feedback.\n"
-            "Final turn: /done with summary = your findings."
+            "Final turn: /done with summary = your findings. Be concise, no fancy formatting or tables"
         )
     else:
         shared += (
