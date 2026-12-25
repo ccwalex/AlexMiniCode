@@ -35,6 +35,93 @@ ALLOWED_URLS = {
 
 MAX_SUBAGENT_BATCH = 8
 
+# Parent-only prompt blocks that must not appear in delegated /subagent task text.
+_SUBAGENT_PARENT_CONTEXT_OPENERS = (
+    "prior_job_continuity",
+    "prior_scratchpad",
+)
+
+
+def _opening_tag_end(text: str, start: int) -> int:
+    """Index after '>' for the opening tag that begins at start, or -1."""
+    if start < 0 or start >= len(text) or text[start] != "<":
+        return -1
+    gt = text.find(">", start)
+    return (gt + 1) if gt >= 0 else -1
+
+
+def _strip_one_balanced_tag(
+    text: str, tag_name: str, *, opening_filter=None
+) -> tuple[str, bool]:
+    """Remove the first matching outer element for tag_name; return (text, removed)."""
+    lowered = text.lower()
+    needle = f"<{tag_name.lower()}"
+    search_from = 0
+    while True:
+        idx = lowered.find(needle, search_from)
+        if idx < 0:
+            return text, False
+        next_ch = text[idx + len(needle) : idx + len(needle) + 1]
+        if next_ch and next_ch not in " \t\n\r>/":
+            search_from = idx + 1
+            continue
+        open_end = _opening_tag_end(text, idx)
+        if open_end < 0:
+            return text, False
+        open_tag = text[idx:open_end]
+        if opening_filter is not None and not opening_filter(open_tag):
+            search_from = open_end
+            continue
+        close_token = f"</{tag_name}>"
+        close_idx = lowered.find(close_token.lower(), open_end)
+        if close_idx < 0:
+            stripped = (text[:idx] + text[open_end:]).strip()
+            return stripped, True
+        close_end = close_idx + len(close_token)
+        stripped = (text[:idx] + text[close_end:]).strip()
+        return stripped, True
+
+
+def _strip_parent_main_scratchpad(text: str) -> tuple[str, bool]:
+    """Strip <scratchpad loop="main">…</scratchpad> only (not child subagent pads)."""
+
+    def is_parent_main(open_tag: str) -> bool:
+        tag = open_tag.lower()
+        if not tag.startswith("<scratchpad"):
+            return False
+        return ('loop="main"' in tag) or ("loop='main'" in tag)
+
+    return _strip_one_balanced_tag(text, "scratchpad", opening_filter=is_parent_main)
+
+
+def sanitize_subagent_task_parent_context(task: str) -> str:
+    """Remove obvious parent-context XML from a delegated /subagent task string."""
+    text = str(task or "")
+    stripped_tags: list[str] = []
+
+    changed = True
+    while changed:
+        changed = False
+        for tag_name in _SUBAGENT_PARENT_CONTEXT_OPENERS:
+            text, removed = _strip_one_balanced_tag(text, tag_name)
+            if removed:
+                stripped_tags.append(tag_name)
+                changed = True
+
+        text, removed = _strip_parent_main_scratchpad(text)
+        if removed:
+            stripped_tags.append('scratchpad loop="main"')
+            changed = True
+
+    if stripped_tags:
+        kinds = ", ".join(stripped_tags)
+        print(
+            "[Subagent] stripped parent-context tags from /subagent task "
+            f"(planner isolation violation): {kinds}",
+            flush=True,
+        )
+    return text
+
 
 def strip_code_fences(text):
     text = str(text).strip()
@@ -432,6 +519,11 @@ def validate_call(call, index):
 
     elif url == "/subagent":
         _require_str(payload, "task", index, url)
+        payload["task"] = sanitize_subagent_task_parent_context(payload["task"])
+        if not str(payload["task"]).strip():
+            raise ValueError(
+                f"call {index} /subagent payload.task must be a non-empty string"
+            )
         role = str(payload.get("role") or "review").strip().lower()
         if role == "explore":
             role = "review"
@@ -721,5 +813,41 @@ if __name__ == "__main__":
 
     result = parse_api_plan({"plan": [{"url": "/done", "payload": {"summary": "ok"}}]})
     assert result["success"], result
+
+    dirty_task = (
+        "Do the review.\n"
+        '<prior_job_continuity source_job_id="j1" readonly="true">'
+        "<prior_task>old</prior_task></prior_job_continuity>\n"
+        '<scratchpad loop="main">parent plan</scratchpad>\n'
+        "More work."
+    )
+    result = parse_api_plan(
+        [
+            {
+                "url": "/subagent",
+                "payload": {"task": dirty_task, "role": "review"},
+            }
+        ]
+    )
+    assert result["success"], result
+    cleaned = result["calls"][0]["payload"]["task"]
+    assert "prior_job_continuity" not in cleaned
+    assert 'loop="main"' not in cleaned
+    assert "Do the review." in cleaned
+    assert "More work." in cleaned
+
+    keep_child_pad = (
+        "Review X\n<scratchpad loop=\"subagent\">child notes</scratchpad>"
+    )
+    result = parse_api_plan(
+        [
+            {
+                "url": "/subagent",
+                "payload": {"task": keep_child_pad, "role": "review"},
+            }
+        ]
+    )
+    assert result["success"], result
+    assert 'loop="subagent"' in result["calls"][0]["payload"]["task"]
 
     print("PARSE_API_PLAN SELF TEST PASSED")
