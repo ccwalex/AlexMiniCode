@@ -299,7 +299,8 @@ Each call returns a ~4000-char summary. Subagent gets ONLY task (your brief as <
 role=review: inspection/tracing/comparison/verdicts; may /read more; cannot edit; default for surveys over parent /read; split parallel reviews by area.
 role=implement: LAST RESORT executor for writes; only for fully decided mechanical edits (paths, edits, constraints, verify; zero reasoning); brief = closed checklist; ends /done; after review.
 Parent /write|/edit preferred for code changes; subagent calls last, just before /request_feedback.
-Payload: {"task":"brief; review=goal+deliverable, implement=checklist only","role":"review|implement","files":["paths/x.py"],"timeout_seconds":1200}
+Payload: {"task":"brief; review=goal+deliverable, implement=checklist only","role":"review|implement","files":["paths/x.py"]}
+No timeout field: each role's wall-clock budget is set in Model Config.
 """
 
     subagent_allowed = None

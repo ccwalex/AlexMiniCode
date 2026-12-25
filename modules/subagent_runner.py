@@ -15,7 +15,12 @@ from contextvars import copy_context
 from pathlib import Path
 
 from cfg import CFG
-from model_config import get_job_llm_config, get_role_config, normalize_llm_source
+from model_config import (
+    get_job_llm_config,
+    get_role_config,
+    normalize_llm_source,
+    resolve_role_timeout_seconds,
+)
 from read_file import read_file
 from render_file_context import render_file_context
 from subagent_capabilities import normalize_subagent_role
@@ -32,14 +37,14 @@ MODULE_METADATA = {
                 "task": "str self-contained delegated task",
                 "role": "str review or implement",
                 "files": "list[str] optional project-relative context files",
-                "timeout_seconds": "int blocking timeout",
+                "timeout_seconds": "int optional override; defaults to the role timeout in Model Config (0 = no limit)",
             },
             "outputs": "summary-only dict; child planner state and file cache are never returned",
         },
         {
             "name": "run_review_subagents_parallel",
             "inputs": {
-                "specs": "list of dicts with task, files, timeout_seconds"
+                "specs": "list of dicts with task, files, optional timeout_seconds"
             },
             "outputs": "list of summary-only dicts in spec order",
         },
@@ -59,18 +64,41 @@ SUBAGENT_WORKER_ROLES = (
 MAX_RETURN_CHARS = 4000
 MAX_FILES = 20
 SUBAGENT_LOG_SUMMARY_CHARS = 2000
-SUBAGENT_DEFAULT_TIMEOUT_SECONDS = 1200
-SUBAGENT_DEFAULT_IMPLEMENT_TIMEOUT_SECONDS = 3000
 
 
 def default_subagent_timeout_seconds(role="review"):
+    """Timeout for a subagent role, taken from Model Config.
+
+    Returns None when the user configured no deadline for the role, so the
+    worker runs until it finishes. The planner never sets this value; only the
+    role's saved config (or a per-job override) decides.
+    """
     try:
         role = normalize_subagent_role(role)
     except ValueError:
         role = "review"
-    if role == "implement":
-        return SUBAGENT_DEFAULT_IMPLEMENT_TIMEOUT_SECONDS
-    return SUBAGENT_DEFAULT_TIMEOUT_SECONDS
+    role_name = ROLE_CONFIGS.get(role, "subagent_review")
+    try:
+        return resolve_role_timeout_seconds(get_role_config(role_name), role_name)
+    except Exception:
+        return None
+
+
+def normalize_subagent_timeout(value, role="review"):
+    """Resolve an explicit timeout override against the role's Model Config.
+
+    An explicit positive value (from a job-level override) still wins, because
+    it is user intent expressed through config. Anything else falls back to the
+    role setting. Returns None for "no deadline".
+    """
+    if value is not None and not isinstance(value, bool):
+        try:
+            seconds = int(float(value))
+        except Exception:
+            seconds = 0
+        if seconds > 0:
+            return max(1, seconds)
+    return default_subagent_timeout_seconds(role)
 
 
 def log_subagent_result(result, *, role=None, task=None):
@@ -284,11 +312,17 @@ def _build_subagent_worker_role_overrides(llm_settings: dict, role_overrides=Non
     from model_config import normalize_role_overrides
 
     merged = dict(role_overrides or {})
+    # 0 is meaningful here: it means "no deadline" and must overwrite the
+    # worker role's default instead of being skipped as an empty value.
+    role_timeout = llm_settings.get("role_timeout_seconds")
     entry = {
         "source": llm_settings.get("llm_source"),
         "model": llm_settings.get("model"),
         "effort": llm_settings.get("effort"),
         "max_tokens": llm_settings.get("max_tokens"),
+        # The worker's planner-facing roles inherit the subagent role's
+        # wall-clock budget so an inner LLM call cannot outlive its parent.
+        "timeout_seconds": 0 if role_timeout is None else role_timeout,
     }
     if llm_settings.get("cursor_params"):
         entry["cursor_params"] = llm_settings.get("cursor_params")
@@ -342,6 +376,9 @@ def _resolve_subagent_llm_settings(role: str) -> dict:
         "effort": role_cfg.get("effort"),
         "max_tokens": role_cfg.get("max_tokens"),
         "cursor_params": cursor_params,
+        "timeout_seconds": resolve_role_timeout_seconds(role_cfg, role_name),
+        # Raw stored setting (0 = unlimited) so worker roles can inherit it.
+        "role_timeout_seconds": int(role_cfg.get("timeout_seconds") or 0),
     }
 
 
@@ -553,12 +590,9 @@ def run_subagent(task, role="review", files=None, timeout_seconds=None, **kwargs
             summary="",
             error="nested subagent delegation is disabled",
         )
-    if timeout_seconds is None:
-        timeout_seconds = default_subagent_timeout_seconds(role)
-    try:
-        timeout_seconds = max(1, min(int(timeout_seconds), 3600))
-    except Exception:
-        timeout_seconds = default_subagent_timeout_seconds(role)
+    # The deadline comes from Model Config for this role, not from the planner.
+    # None means "no limit": the worker runs until it finishes.
+    timeout_seconds = normalize_subagent_timeout(timeout_seconds, role)
     files = files if isinstance(files, list) else []
 
     original_task = task
@@ -613,7 +647,7 @@ def run_review_subagents_parallel(specs):
             task=spec.get("task"),
             role="review",
             files=spec.get("files", []),
-            timeout_seconds=spec.get("timeout_seconds", SUBAGENT_DEFAULT_TIMEOUT_SECONDS),
+            timeout_seconds=spec.get("timeout_seconds"),
         )
 
     def run_one_in_context(spec):
@@ -627,12 +661,15 @@ def run_review_subagents_parallel(specs):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(run_one_in_context, spec) for spec in items]
         for index, (spec, future) in enumerate(zip(items, futures)):
+            # The worker process already enforces the Model Config deadline, so
+            # the join only needs a grace period on top of it. With no deadline
+            # configured, wait indefinitely rather than inventing one here.
+            timeout_seconds = normalize_subagent_timeout(
+                (spec or {}).get("timeout_seconds"), "review"
+            )
+            join_timeout = None if timeout_seconds is None else timeout_seconds + 5
             try:
-                timeout_seconds = max(1, min(int(spec.get("timeout_seconds") or SUBAGENT_DEFAULT_TIMEOUT_SECONDS), 3600))
-            except Exception:
-                timeout_seconds = SUBAGENT_DEFAULT_TIMEOUT_SECONDS
-            try:
-                results[index] = future.result(timeout=timeout_seconds + 5)
+                results[index] = future.result(timeout=join_timeout)
             except Exception as exc:
                 results[index] = _summary_result(
                     success=False,

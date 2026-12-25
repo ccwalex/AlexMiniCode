@@ -169,6 +169,8 @@ Each planner turn produces a JSON array of API calls. The executor runs them seq
 
 `/subagent` calls must form a trailing batch in a planner turn (optional `/request_feedback` after them). Review subagents are isolated process workers with read/shell/scratchpad/drop_cache only; they run in parallel and may survey or reason. Implement subagents have full write/edit tools, run sequentially, and should execute a finished checklist only (exact paths, concrete edits, constraints, verify) — not open-ended diagnosis or design. Prefer parent `/write`/`/edit` for small localized patches after a clear review summary. In mixed batches, all review subagents run first in parallel, then implement subagents one at a time.
 
+The planner never sets a timeout on `/subagent`. Each role's wall-clock budget is a Model Config field (`timeout_seconds` per role, `0` = no limit) and governs both the worker process and the LLM calls it makes.
+
 ## Configuration
 
 | File | Purpose |

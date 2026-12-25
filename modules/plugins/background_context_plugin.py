@@ -275,7 +275,6 @@ def rewrite_task(
             model=model,
             source=llm_source,
             cursor_params=cursor_params,
-            timeout=CFG.get_timeout("background_context_call", 240),
             session_id=universal_session("context_rewriter"),
         )
     except Exception as e:

@@ -64,6 +64,17 @@ def _role_timeout(role: str, timeout=None):
     if timeout is not None:
         return timeout
 
+    # Model Config is the source of truth: a per-role timeout_seconds of 0 means
+    # "no deadline" and must not silently fall back to a hardcoded constant.
+    try:
+        from model_config import get_role_config, resolve_role_timeout_seconds
+
+        role_cfg = get_role_config(role)
+        if "timeout_seconds" in role_cfg:
+            return resolve_role_timeout_seconds(role_cfg, role)
+    except Exception:
+        pass
+
     timeout_key = {
         "main_planner": "planner_call",
         "debug": "debug_call",

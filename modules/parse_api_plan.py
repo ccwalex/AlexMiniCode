@@ -452,20 +452,14 @@ def validate_call(call, index):
             raise ValueError(
                 f"call {index} /subagent payload.files must be a list of non-empty strings"
             )
-        from subagent_runner import default_subagent_timeout_seconds
-
-        timeout_seconds = payload.get("timeout_seconds")
-        if timeout_seconds is None:
-            timeout_seconds = default_subagent_timeout_seconds(role)
-        if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool):
-            raise ValueError(
-                f"call {index} /subagent payload.timeout_seconds must be numeric"
-            )
+        # The planner does not choose a deadline. Wall-clock budget is a Model
+        # Config setting per subagent role, so any planner-supplied value is
+        # dropped rather than validated or clamped.
+        payload.pop("timeout_seconds", None)
         payload.update(
             {
                 "role": role,
                 "files": files,
-                "timeout_seconds": max(1, min(int(timeout_seconds), 3600)),
             }
         )
 

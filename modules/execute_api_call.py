@@ -22,7 +22,6 @@ from subagent_capabilities import (
     normalize_subagent_role,
 )
 from subagent_runner import (
-    default_subagent_timeout_seconds,
     log_subagent_result,
     run_subagent,
 )
@@ -740,10 +739,6 @@ def execute_api_call(
                 task=payload.get("task"),
                 role=role,
                 files=payload.get("files", []),
-                timeout_seconds=payload.get(
-                    "timeout_seconds",
-                    default_subagent_timeout_seconds(role),
-                ),
             )
             log_subagent_result(
                 subagent_result,

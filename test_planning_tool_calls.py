@@ -160,6 +160,7 @@ def test_execute_planning_review_subagents_passes_specs():
             "payload": {
                 "task": "inspect",
                 "files": ["a.py"],
+                # Planner-supplied timeouts are ignored: Model Config decides.
                 "timeout_seconds": 30,
             },
         }
@@ -175,7 +176,6 @@ def test_execute_planning_review_subagents_passes_specs():
             {
                 "task": "inspect",
                 "files": ["a.py"],
-                "timeout_seconds": 30,
             }
         ]
     )

@@ -136,7 +136,6 @@ def execute_planning_review_subagents(calls) -> list[dict]:
             {
                 "task": payload.get("task"),
                 "files": payload.get("files") or [],
-                "timeout_seconds": payload.get("timeout_seconds"),
             }
         )
     return run_review_subagents_parallel(specs)

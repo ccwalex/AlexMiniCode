@@ -1245,6 +1245,7 @@ def normalize_submission(data):
             'model': submitted.get('model') or base.get('model'),
             'effort': submitted.get('effort') or base.get('effort'),
             'max_tokens': submitted.get('max_tokens') if submitted.get('max_tokens') is not None else base.get('max_tokens'),
+            'timeout_seconds': submitted.get('timeout_seconds') if submitted.get('timeout_seconds') is not None else base.get('timeout_seconds'),
         }
         params=submitted.get('cursor_params') if isinstance(submitted.get('cursor_params'), list) else base.get('cursor_params')
         if isinstance(params, list) and params:

@@ -4,7 +4,6 @@ import json
 
 from call_llm import call_llm_role
 from opencode_session import universal_session
-from cfg import CFG
 from structured_llm_retry import call_llm_role_with_parse_retry, is_valid_verifier_response
 from deterministic_code_checker import (
     deterministic_code_check,
@@ -180,8 +179,6 @@ Return only JSON with approved and reason.
 </content_verification_request>
 """
 
-    cfg = CFG()
-
     resp = call_llm_role_with_parse_retry(
         role="verifier",
         messages=[
@@ -193,7 +190,6 @@ Return only JSON with approved and reason.
         llm_call=call_llm_role,
         max_tokens=1024,
         thinking="low",
-        timeout=cfg.get_timeout("verifier_call"),
         session_id=universal_session("verifier", "edit"),
     )
 

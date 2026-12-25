@@ -44,7 +44,6 @@ import json
 
 from build_block_table import build_block_table
 from call_llm import call_llm_role
-from cfg import CFG
 from edit_file import edit_file
 from infer_code_type import infer_code_type
 from opencode_session import universal_session
@@ -197,7 +196,6 @@ def _request_dependency_edit(changed_path, dependent_path, dependent_source, del
         llm_call=call_llm_role,
         max_tokens=2500,
         thinking="low",
-        timeout=CFG().get_timeout("subagent_call"),
         session_id=universal_session("subagent_implement", "dependency"),
     )
     return _extract_json_obj(response)

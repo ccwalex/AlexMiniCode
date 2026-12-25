@@ -1,5 +1,4 @@
 from call_llm import call_llm_role
-from cfg import CFG
 
 
 MODULE_METADATA = {
@@ -52,5 +51,4 @@ def call_planner(
         model=model,
         provider=provider,
         gemini_config=gemini_config,
-        timeout=CFG.get_timeout("planner_call"),
     )

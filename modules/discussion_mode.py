@@ -19,7 +19,7 @@ if _MODULES_DIR not in sys.path:
 from cfg import CFG
 from read_file import read_file
 from conflict import decision_path, DECISION_REL_PATH
-from model_config import get_role_config
+from model_config import get_role_config, resolve_role_timeout_seconds
 from cursor_model_selection import normalize_cursor_params
 from planning_tool_calls import (
     PLANNING_TOOL_LOOP_CAP,
@@ -115,7 +115,8 @@ Review inspection (text XML only):
   {"url": "/subagent", "payload": {"task": "self-contained review brief", "role": "review", "files": ["optional/path.py"]}}
   </tool_call>
 - Payload: task (required), role must be "review", files (optional list of
-  starting paths), timeout_seconds (optional). You may emit a JSON list of
+  starting paths). Do not send a timeout: the review role's wall-clock budget
+  comes from Model Config. You may emit a JSON list of
   review calls inside one wrapper; they run in parallel.
 - The child sees only the task brief and attached files — not this discussion.
 - You receive a bounded <subagent_result> summary. Then either reply to the
@@ -600,7 +601,8 @@ def _call_discussion_llm(
     source = str(settings.get("source") or "opencode").strip().lower()
     model = settings["model"]
     cursor_params = normalize_cursor_params(settings.get("cursor_params"))
-    timeout = CFG.get_timeout("discussion_call", 240)
+    # Timeout comes from Model Config for the discussion role; 0 means no limit.
+    timeout = resolve_role_timeout_seconds(get_role_config("discussion"), "discussion")
 
     if source != "cursor":
         return call_llm_role(

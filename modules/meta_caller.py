@@ -51,7 +51,6 @@ def meta_caller(path: str, content: str) -> dict:
     raw = call_llm_role(
         role="meta_writer",
         messages=messages,
-        timeout=cfg.get_timeout("planner_call"),
         session_id=universal_session("meta_writer"),
     )
     metadata = sanitize_module_metadata(raw, path=path)

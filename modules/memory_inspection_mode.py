@@ -22,8 +22,8 @@ Stable slots from <llm_memory_list>; tombstoned entries stay hidden on reload.
 """
 
 INSPECTION_SUBAGENT_DOC = (
-    '{"url": "/subagent", "payload": {"task": str, "role": "review", "files": [paths], '
-    '"timeout_seconds": int}} (review-only; implement disabled)'
+    '{"url": "/subagent", "payload": {"task": str, "role": "review", "files": [paths]}}'
+    ' (review-only; implement disabled)'
 )
 
 MEMORY_INSPECTION_SYSTEM_RULES = """

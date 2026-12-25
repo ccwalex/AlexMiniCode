@@ -6,7 +6,6 @@ from call_llm import call_llm_role
 from opencode_session import universal_session
 from structured_llm_retry import call_llm_role_with_parse_retry, is_valid_verifier_response
 from deterministic_code_checker import deterministic_code_check
-from cfg import CFG
 
 MODULE_METADATA = {
     "name": "verify_write",
@@ -47,7 +46,6 @@ def _llm_verify_write(path, content, modules_override=None):
         is_valid=is_valid_verifier_response,
         parse_fallback_kind="verifier",
         llm_call=call_llm_role,
-        timeout=CFG().get_timeout("verifier_call"),
         session_id=universal_session("verifier", "write"),
     )
 

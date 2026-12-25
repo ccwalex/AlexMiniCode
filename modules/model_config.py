@@ -16,12 +16,12 @@ from safe_path import safe_path
 MODULE_METADATA = {
     "name": "model_config",
     "type": "function",
-    "description": "Load, save, and resolve global per-role LLM settings (source, model, effort, max_tokens).",
+    "description": "Load, save, and resolve global per-role LLM settings (source, model, effort, max_tokens, timeout_seconds).",
     "functions": [
         {
             "name": "get_role_config",
             "inputs": {"role": "str role name"},
-            "outputs": "dict with source, model, effort, max_tokens",
+            "outputs": "dict with source, model, effort, max_tokens, timeout_seconds",
         },
         {
             "name": "load_model_config",
@@ -84,6 +84,23 @@ PARSE_FALLBACK_LABELS = {
 
 CONFIG_REL_PATH = "agent_memory/model_config.json"
 SUBAGENT_ROLES = ("subagent_review", "subagent_implement")
+
+# Wall-clock budget per role. This is the single source of truth: the planner
+# no longer picks its own /subagent timeout, and LLM calls read the same value
+# instead of a hardcoded per-call constant.
+ROLE_TIMEOUT_DEFAULTS = {
+    "main_planner": 240,
+    "subagent_review": 1200,
+    "subagent_implement": 3000,
+    "meta_writer": 240,
+    "verifier": 240,
+    "local_repair": 240,
+    "debug": 240,
+    "context_rewriter": 240,
+    "discussion": 240,
+}
+MIN_ROLE_TIMEOUT_SECONDS = 10
+MAX_ROLE_TIMEOUT_SECONDS = 86400
 _role_overrides: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "llm_role_overrides",
     default=None,
@@ -130,6 +147,32 @@ def effort_selector_value(effort) -> str:
     return {"low": "l", "medium": "m", "high": "h"}[normalized]
 
 
+def normalize_role_timeout_seconds(value, role: str | None = None) -> int:
+    """Normalize a stored per-role timeout setting.
+
+    Stored as an int where `0` means "no deadline" — the LLM call or subagent
+    worker runs until it finishes or the user stops it. Missing/invalid values
+    fall back to that role's default; positive values are clamped so a typo
+    cannot pin a worker for weeks.
+    """
+    if value is None or value == "" or isinstance(value, bool):
+        return int(ROLE_TIMEOUT_DEFAULTS.get(str(role or "").strip(), 0) or 0)
+    try:
+        seconds = int(float(value))
+    except Exception:
+        return int(ROLE_TIMEOUT_DEFAULTS.get(str(role or "").strip(), 0) or 0)
+    if seconds <= 0:
+        return 0
+    return max(MIN_ROLE_TIMEOUT_SECONDS, min(seconds, MAX_ROLE_TIMEOUT_SECONDS))
+
+
+def resolve_role_timeout_seconds(role_cfg, role: str | None = None):
+    """Turn a stored role timeout into a usable value: int, or None = unlimited."""
+    entry = role_cfg if isinstance(role_cfg, dict) else {}
+    seconds = normalize_role_timeout_seconds(entry.get("timeout_seconds"), role)
+    return seconds if seconds > 0 else None
+
+
 def _default_role_config(role: str) -> dict:
     defaults = {
         "source": "opencode",
@@ -163,6 +206,7 @@ def _default_role_config(role: str) -> dict:
     elif role == "subagent_review":
         defaults.update({"effort": "m", "max_tokens": 8192})
 
+    defaults["timeout_seconds"] = int(ROLE_TIMEOUT_DEFAULTS.get(role, 0) or 0)
     return defaults
 
 
@@ -215,6 +259,9 @@ def _normalize_role_entry(entry: dict | None, role: str) -> dict:
         "model": model,
         "effort": effort,
         "max_tokens": max_tokens,
+        "timeout_seconds": normalize_role_timeout_seconds(
+            entry.get("timeout_seconds"), role
+        ),
     }
     # Keep cursor_params regardless of the current source: they are part of the
     # user's saved selection, and dropping them makes a cursor -> opencode ->
@@ -367,6 +414,11 @@ def role_config_summary() -> dict:
             "label": ROLE_LABELS.get(role, role),
             "effort_label": normalize_effort(entry["effort"]),
             "model_label": model_label,
+            "timeout_label": (
+                f"{entry['timeout_seconds']}s"
+                if int(entry.get("timeout_seconds") or 0) > 0
+                else "no limit"
+            ),
         }
     return out
 
@@ -420,4 +472,20 @@ if __name__ == "__main__":
         }
     )
     assert empty_model["roles"]["debug"]["model"] == ""
+    # Per-role timeouts live in Model Config: 0 means unlimited, never a hidden constant.
+    assert saved["roles"]["subagent_review"]["timeout_seconds"] == 1200
+    assert resolve_role_timeout_seconds(saved["roles"]["subagent_review"], "subagent_review") == 1200
+    unlimited = save_model_config(
+        {
+            "roles": {
+                **saved["roles"],
+                "subagent_review": {**saved["roles"]["subagent_review"], "timeout_seconds": 0},
+            }
+        }
+    )
+    assert unlimited["roles"]["subagent_review"]["timeout_seconds"] == 0
+    assert resolve_role_timeout_seconds(unlimited["roles"]["subagent_review"], "subagent_review") is None
+    clamped = normalize_role_timeout_seconds(5, "subagent_review")
+    assert clamped == MIN_ROLE_TIMEOUT_SECONDS
+    save_model_config(saved)
     print("MODEL_CONFIG SELF TEST PASSED")

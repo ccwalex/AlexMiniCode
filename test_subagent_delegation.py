@@ -38,11 +38,28 @@ class SubagentDelegationTests(unittest.TestCase):
         )
         self.assertTrue(parsed["success"], parsed)
         payload = parsed["calls"][0]["payload"]
-        self.assertEqual(payload["timeout_seconds"], 1200)
         self.assertEqual(payload["role"], "review")
         self.assertEqual(payload["files"], ["agent/modules/parse_api_plan.py"])
+        # The planner never sets a deadline; Model Config owns it per role.
+        self.assertNotIn("timeout_seconds", payload)
 
-    def test_parser_defaults_implement_timeout(self):
+    def test_parser_drops_planner_supplied_timeout(self):
+        parsed = parse_api_plan(
+            [
+                {
+                    "url": "/subagent",
+                    "payload": {
+                        "task": "Inspect the parser",
+                        "role": "review",
+                        "timeout_seconds": 30,
+                    },
+                }
+            ]
+        )
+        self.assertTrue(parsed["success"], parsed)
+        self.assertNotIn("timeout_seconds", parsed["calls"][0]["payload"])
+
+    def test_parser_ignores_role_timeout_for_implement(self):
         parsed = parse_api_plan(
             [
                 {
@@ -57,8 +74,8 @@ class SubagentDelegationTests(unittest.TestCase):
         )
         self.assertTrue(parsed["success"], parsed)
         payload = parsed["calls"][0]["payload"]
-        self.assertEqual(payload["timeout_seconds"], 3000)
         self.assertEqual(payload["role"], "implement")
+        self.assertNotIn("timeout_seconds", payload)
 
     def test_parser_aliases_explore_to_review(self):
         parsed = parse_api_plan(
@@ -248,6 +265,62 @@ class SubagentDelegationTests(unittest.TestCase):
             implement_system, _ = prompt_module.build_prompt_v2("task")
         self.assertIn("do not redesign or plan beyond it", implement_system)
         self.assertIn("exactly what is missing", implement_system)
+
+    def test_role_timeout_comes_from_model_config(self):
+        with patch.object(
+            runner,
+            "get_role_config",
+            side_effect=lambda role: {
+                "source": "opencode",
+                "model": "m",
+                "effort": "m",
+                "max_tokens": 8192,
+                "timeout_seconds": {"subagent_review": 420, "subagent_implement": 900}.get(role, 0),
+            },
+        ):
+            self.assertEqual(runner.default_subagent_timeout_seconds("review"), 420)
+            self.assertEqual(runner.default_subagent_timeout_seconds("implement"), 900)
+            self.assertEqual(runner.normalize_subagent_timeout(None, "review"), 420)
+
+    def test_zero_role_timeout_means_no_deadline(self):
+        with patch.object(
+            runner,
+            "get_role_config",
+            return_value={
+                "source": "opencode",
+                "model": "m",
+                "effort": "m",
+                "max_tokens": 8192,
+                "timeout_seconds": 0,
+            },
+        ):
+            self.assertIsNone(runner.default_subagent_timeout_seconds("review"))
+            self.assertIsNone(runner.normalize_subagent_timeout(None, "review"))
+
+            class NeverTimesOut:
+                pid = 7777
+
+                def __init__(self, command):
+                    self.command = command
+
+                def wait(self, timeout=None):
+                    # No deadline must reach the process call as None, not a constant.
+                    assert timeout is None, f"unexpected timeout {timeout}"
+                    result_path = Path(self.command[self.command.index("--result") + 1])
+                    result_path.write_text(
+                        json.dumps({"success": True, "status": "done", "summary": "ok"}),
+                        encoding="utf-8",
+                    )
+                    return 0
+
+            with patch.object(
+                runner.subprocess,
+                "Popen",
+                side_effect=lambda command, **kwargs: NeverTimesOut(command),
+            ):
+                result = runner.run_subagent("Review", role="review")
+        self.assertTrue(result["success"], result)
+
     def test_process_timeout_terminates_child_process_group(self):
         class HangingProcess:
             pid = 4321
@@ -561,6 +634,35 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertEqual(implement_cfg["max_iterations"], 20)
         self.assertEqual(runner._max_subagent_repair_loops("review"), 10)
         self.assertEqual(runner._max_subagent_repair_loops("implement"), 20)
+
+    def test_worker_roles_inherit_no_limit_timeout(self):
+        """A subagent set to "no limit" must not hand its inner calls 240s."""
+        overrides = runner._build_subagent_worker_role_overrides(
+            {
+                "llm_source": "opencode",
+                "model": "m",
+                "effort": "m",
+                "max_tokens": 8192,
+                "timeout_seconds": None,
+                "role_timeout_seconds": 0,
+            }
+        )
+        for role_name in ("main_planner", "context_rewriter", "debug"):
+            self.assertEqual(overrides[role_name]["timeout_seconds"], 0, role_name)
+
+    def test_worker_roles_inherit_finite_timeout(self):
+        overrides = runner._build_subagent_worker_role_overrides(
+            {
+                "llm_source": "opencode",
+                "model": "m",
+                "effort": "m",
+                "max_tokens": 8192,
+                "timeout_seconds": 900,
+                "role_timeout_seconds": 900,
+            }
+        )
+        for role_name in ("main_planner", "context_rewriter", "debug"):
+            self.assertEqual(overrides[role_name]["timeout_seconds"], 900, role_name)
 
     def test_subagent_skips_debug_and_returns_failure_feedback(self):
         failed_call = {"url": "/write", "payload": {"path": "a.py", "content": "x"}}

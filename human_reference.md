@@ -68,7 +68,7 @@ endpoint table injected to prompt
 | write complete file | /write | {"path": str, "content": str} |
 | edit existing file | /edit | {"df": str, "commands": list[str]} |
 | run shell | /shell | {"cmd": str} |
-| delegate task | /subagent | {"task": str, "role": "review\|implement", "files": list[str], "timeout_seconds": int} |
+| delegate task | /subagent | {"task": str, "role": "review\|implement", "files": list[str]} |
 | request feedback | /request_feedback | {} |
 | scratchpad notes | /scratchpad | {"action": "read\|set\|append\|clear", "content": str} |
 | drop cached files | /drop_cache | {"paths": list[str]} |
@@ -85,7 +85,9 @@ constraints, verify) — not open-ended diagnosis or design. Prefer parent
 `/write`/`/edit` for small localized patches after a clear review summary. In
 mixed batches, all review subagents run first in parallel, then implement
 subagents one at a time. Only the child summary, status, and changed artifact
-paths return to the main planner.
+paths return to the main planner. The planner never sets a wall-clock timeout:
+each subagent role's budget (or "no limit", stored as 0) is set in Model Config
+and applies to both the worker process and the LLM calls inside it.
 
 `/scratchpad` is task-local RAM for a live working plan across planner turns
 (conclusions, next steps, constraints, open questions). Prefer `append` for

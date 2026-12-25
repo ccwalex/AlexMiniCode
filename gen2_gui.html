@@ -17,7 +17,7 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui}
 .panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}
 textarea,input,select{width:100%;box-sizing:border-box;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px;font-size:14px}
 .row,.two{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
-.row4{display:grid;grid-template-columns:1fr 1.2fr 0.8fr 0.8fr;gap:6px}
+.row4{display:grid;grid-template-columns:1fr 1.2fr 0.7fr 0.7fr 0.7fr;gap:6px}
 .two{grid-template-columns:1fr 1fr}
 button{margin:6px 4px 6px 0;background:var(--accent);color:#06111f;border:0;border-radius:8px;padding:8px 10px;font-weight:700;cursor:pointer}
 .secondary{background:var(--panel2);color:var(--text);border:1px solid var(--border)}
@@ -274,10 +274,10 @@ Do not allow file creation, deletion, or shell redirection for writes.</textarea
 <div id="modelConfigModal" class="modal-backdrop">
 <div class="modal wide">
 <h2>Model Config</h2>
-<div class="small">Configure LLM source, model, effort, and max tokens for each agent role, including review/implement subagents. Cursor model lists are fetched live and are not stored.</div>
+<div class="small">Configure LLM source, model, effort, max tokens, and timeout for each agent role, including review/implement subagents. Timeout 0 = no limit. Cursor model lists are fetched live and are not stored.</div>
 <div id="modelConfigStatus" class="small"></div>
 <table class="config-table">
-<thead><tr><th>Role</th><th>Source</th><th>Model</th><th>Effort</th><th>Max tokens</th></tr></thead>
+<thead><tr><th>Role</th><th>Source</th><th>Model</th><th>Effort</th><th>Max tokens</th><th>Timeout (s)</th></tr></thead>
 <tbody id="modelConfigRows"></tbody>
 </table>
 <div class="catalog-panel">
@@ -286,7 +286,7 @@ Do not allow file creation, deletion, or shell redirection for writes.</textarea
   </div>
   <div class="small">If an execution call (main planner or debug) returns no API list, or a verifier call returns no JSON decision, the same model is called once more. If that repeat still has no structured output, the request is routed to the model chosen here.</div>
   <table class="config-table">
-    <thead><tr><th>Kind</th><th>Source</th><th>Model</th><th>Effort</th><th>Max tokens</th></tr></thead>
+    <thead><tr><th>Kind</th><th>Source</th><th>Model</th><th>Effort</th><th>Max tokens</th><th>Timeout (s)</th></tr></thead>
     <tbody id="parseFallbackRows"></tbody>
   </table>
 </div>
@@ -512,6 +512,7 @@ async function renderJobSubagentConfig(){
           <option value="h" ${entry.effort==='h'?'selected':''}>high</option>
         </select></div>
         <div><label>Max tokens</label><input class="job-role-max" type="number" value="${esc(entry.max_tokens||16384)}"></div>
+        <div><label>Timeout (s)</label><input class="job-role-timeout" type="number" min="0" step="30" title="0 = no limit" value="${esc(entry.timeout_seconds!=null?entry.timeout_seconds:0)}"></div>
       </div>`;
   }).join('');
   for(const r of roles){
@@ -546,11 +547,14 @@ function collectRoleOverridesFrom(containerSelector){
     const role=row.dataset.jobRole;
     const source=row.querySelector('.job-role-source').value;
     const modelSel=readModelSelection(row.querySelector('.job-role-model'));
+    const timeoutInput=row.querySelector('.job-role-timeout');
+    const timeoutRaw=timeoutInput?parseInt(String(timeoutInput.value||'').trim(),10):0;
     const entry={
       source,
       model:modelSel.model,
       effort:row.querySelector('.job-role-effort').value,
-      max_tokens:parseInt(row.querySelector('.job-role-max').value||'16384',10)
+      max_tokens:parseInt(row.querySelector('.job-role-max').value||'16384',10),
+      timeout_seconds:Number.isFinite(timeoutRaw) && timeoutRaw>0 ? timeoutRaw : 0
     };
     if(source==='cursor' && modelSel.cursor_params) entry.cursor_params=modelSel.cursor_params;
     overrides[role]=entry;
@@ -587,6 +591,7 @@ async function renderInspSubagentConfig(){
           <option value="h" ${entry.effort==='h'?'selected':''}>high</option>
         </select></div>
         <div><label>Max tokens</label><input class="job-role-max" type="number" value="${esc(entry.max_tokens||16384)}"></div>
+        <div><label>Timeout (s)</label><input class="job-role-timeout" type="number" min="0" step="30" title="0 = no limit" value="${esc(entry.timeout_seconds!=null?entry.timeout_seconds:0)}"></div>
       </div>`;
   }).join('');
   for(const r of roles){
@@ -1061,6 +1066,7 @@ function roleConfigRowHtml(r, entry){
         <option value="h" ${entry.effort==='h'?'selected':''}>high</option>
       </select></td>
       <td><input class="cfg-max" type="number" value="${esc(entry.max_tokens||16384)}"></td>
+      <td><input class="cfg-timeout" type="number" min="0" step="30" title="0 = no limit" value="${esc(entry.timeout_seconds!=null?entry.timeout_seconds:0)}"></td>
     </tr>`;
 }
 
@@ -1075,12 +1081,12 @@ async function renderModelConfigRows(){
   emit(roles.filter(r=>r.id==='main_planner'));
   const subRoles=roles.filter(r=>subIds.has(r.id));
   if(subRoles.length){
-    parts.push('<tr><td colspan="5" class="small" style="padding-top:12px"><b>Subagents</b></td></tr>');
+    parts.push('<tr><td colspan="6" class="small" style="padding-top:12px"><b>Subagents</b></td></tr>');
     emit(subRoles);
   }
   const other=roles.filter(r=>r.id!=='main_planner' && !subIds.has(r.id));
   if(other.length){
-    parts.push('<tr><td colspan="5" class="small" style="padding-top:12px"><b>Other roles</b></td></tr>');
+    parts.push('<tr><td colspan="6" class="small" style="padding-top:12px"><b>Other roles</b></td></tr>');
     emit(other);
   }
   modelConfigRows.innerHTML=parts.join('');
@@ -1111,6 +1117,7 @@ async function renderParseFallbackRows(){
         <option value="h" ${entry.effort==='h'?'selected':''}>high</option>
       </select></td>
       <td><input class="cfg-max" type="number" value="${esc(entry.max_tokens||16384)}"></td>
+      <td><input class="cfg-timeout" type="number" min="0" step="30" title="0 = no limit" value="${esc(entry.timeout_seconds!=null?entry.timeout_seconds:0)}"></td>
     </tr>`;
   }).join('');
   for(const k of kinds){
@@ -1158,6 +1165,16 @@ function readModelSelection(selectEl){
   return out;
 }
 
+function readTimeoutField(row){
+  const input=row.querySelector('.cfg-timeout');
+  if(!input) return 0;
+  const raw=String(input.value||'').trim();
+  if(raw==='') return 0;
+  const value=parseInt(raw,10);
+  if(!Number.isFinite(value) || value<0) return 0;
+  return value;
+}
+
 function collectModelConfigFromUI(){
   const roles={};
   modelConfigRows.querySelectorAll('tr[data-role]').forEach(row=>{
@@ -1168,7 +1185,8 @@ function collectModelConfigFromUI(){
       source,
       model:modelSel.model,
       effort:row.querySelector('.cfg-effort').value,
-      max_tokens:parseInt(row.querySelector('.cfg-max').value||'16384',10)
+      max_tokens:parseInt(row.querySelector('.cfg-max').value||'16384',10),
+      timeout_seconds:readTimeoutField(row)
     };
     if(source==='cursor' && modelSel.cursor_params) entry.cursor_params=modelSel.cursor_params;
     roles[role]=entry;
@@ -1182,7 +1200,8 @@ function collectModelConfigFromUI(){
       source,
       model:modelSel.model,
       effort:row.querySelector('.cfg-effort').value,
-      max_tokens:parseInt(row.querySelector('.cfg-max').value||'16384',10)
+      max_tokens:parseInt(row.querySelector('.cfg-max').value||'16384',10),
+      timeout_seconds:readTimeoutField(row)
     };
     if(source==='cursor' && modelSel.cursor_params) entry.cursor_params=modelSel.cursor_params;
     parse_fallbacks[kind]=entry;
