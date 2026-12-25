@@ -463,9 +463,6 @@ Payload:
 
 <codebase_rules>
 - follow prompt instruction for write paths
-- Use /write for full file creation/overwrite.
-- Use /edit for structured edits of existing larger files, do full overwrite if many changes.
-- Use /shell only for execution or inspection.
 - Do not write one-off scripts that serve a single use only; run commands directly with /shell instead.
 
 </codebase_rules>
@@ -489,10 +486,8 @@ Where file contents appear in this debug prompt:
 - This block merges job-start attachments with all later /read, /write, and /edit results.
 - After /read then /request_feedback, updated file contents appear here on the next debug turn.
 - Before planning /read, search <file_context> for the path.
-- Use /drop_cache to remove files no longer needed and shrink prompt context.
 - Copy important findings to /scratchpad before dropping large files.
 - Prefer /drop_cache after reading large files when only a small fix is needed elsewhere.
-- Dropped files can be re-read later with /read if needed again.
 </file_context_rules>
 
 <tool_feedback_rules>
