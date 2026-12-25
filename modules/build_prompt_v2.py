@@ -224,8 +224,11 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
         f"role=sub:{role}\n"
         'Reply ONLY with a JSON list of tool calls: [{"url": "...", "payload": {...}}]. '
         "No markdown, no prose, no code fences.\n"
-        "<delegated_task> is your task; <file_context> holds the contents of the files "
-        "provided to you. Paths are project-root-relative; commands run from the project root.\n"
+        "The user message contains <delegated_task> with your assignment; <file_context> "
+        "holds the contents of the files provided to you. Paths are project-root-relative; "
+        "commands run from the project root.\n"
+        "If present, <scratchpad loop=\"subagent\"> is your own working notes from earlier "
+        "turns in this worker (not the parent planner).\n"
         "<tool_feedback_context> holds the previous turn's shell output. It is dropped after "
         "the next turn: persist anything you still need via /scratchpad in the current turn.\n"
         "/scratchpad and /drop_cache are available.\n"
@@ -308,10 +311,11 @@ Payload: {"task":"brief; review=goal+deliverable, implement=checklist only","rol
     if subagent_depth >= 1 and child_role is not None:
         subagent_allowed = allowed_endpoints(child_role)
 
+    prompt_loop = "subagent" if subagent_depth >= 1 else "main"
     endpoints_block = _build_endpoints_block(
         subagent_allowed,
         subagent_doc,
-        "main",
+        prompt_loop,
         child_role=child_role if subagent_depth >= 1 else None,
     )
     if subagent_depth >= 1 and child_role is not None:
@@ -379,24 +383,29 @@ Satisfy every explicit part of <current_task>; create/modify+run/validate needs 
 
     scratchpad_block = render_scratchpad_block(
         scratchpad_content,
-        loop="main",
+        loop=prompt_loop,
         iteration=iteration,
     )
     if scratchpad_block:
         user_parts.append(scratchpad_block)
 
-    user_parts.append("<current_task>")
-    user_parts.append(str(task).strip())
-    user_parts.append("</current_task>")
+    task_body = str(task).strip()
+    if subagent_depth >= 1:
+        user_parts.append(task_body)
+    else:
+        user_parts.append("<current_task>")
+        user_parts.append(task_body)
+        user_parts.append("</current_task>")
 
-    continuity = str(prior_job_continuity or "").strip()
-    if continuity and iteration is not None:
-        try:
-            inject_continuity = int(iteration) == 1
-        except Exception:
-            inject_continuity = False
-        if inject_continuity:
-            user_parts.append(continuity)
+    if subagent_depth < 1:
+        continuity = str(prior_job_continuity or "").strip()
+        if continuity and iteration is not None:
+            try:
+                inject_continuity = int(iteration) == 1
+            except Exception:
+                inject_continuity = False
+            if inject_continuity:
+                user_parts.append(continuity)
 
     if file_context and str(file_context).strip():
         user_parts.append(str(file_context).strip())
@@ -524,5 +533,41 @@ if __name__ == "__main__":
         prior_job_continuity=continuity_block,
     )
     assert "<prior_job_continuity" not in up_cont_2
+
+    prev_depth = os.environ.get("AGENT_SUBAGENT_DEPTH")
+    prev_role = os.environ.get("AGENT_SUBAGENT_ROLE")
+    try:
+        os.environ["AGENT_SUBAGENT_DEPTH"] = "1"
+        os.environ["AGENT_SUBAGENT_ROLE"] = "review"
+        child_sp, child_up = build_prompt_v2(
+            "<delegated_task>goal</delegated_task>",
+            "",
+            "sub note",
+            iteration=2,
+            file_context=attached,
+            prior_job_continuity=continuity_block,
+        )
+        assert '<scratchpad loop="subagent">' in child_up
+        assert "sub note" in child_up
+        assert "<current_task>" not in child_up
+        assert "<delegated_task>goal</delegated_task>" in child_up
+        assert child_up.count("<file_context>") == 1
+        assert attached in child_up
+        assert "<prior_job_continuity" not in child_up
+        assert "user message contains <delegated_task>" in child_sp.lower()
+        assert '<scratchpad loop="subagent">' in child_sp
+        _, child_up_i1 = build_prompt_v2(
+            "<delegated_task>x</delegated_task>", "", "sub note", iteration=1
+        )
+        assert "<scratchpad" not in child_up_i1
+    finally:
+        if prev_depth is None:
+            os.environ.pop("AGENT_SUBAGENT_DEPTH", None)
+        else:
+            os.environ["AGENT_SUBAGENT_DEPTH"] = prev_depth
+        if prev_role is None:
+            os.environ.pop("AGENT_SUBAGENT_ROLE", None)
+        else:
+            os.environ["AGENT_SUBAGENT_ROLE"] = prev_role
 
     print("BUILD_PROMPT_V2 SELF TEST PASSED")
