@@ -19,6 +19,7 @@ Binary: `target/release/gen2-core`
 | `verify` | Baseline-aware Python check for `.py`; otherwise same as `check` |
 | `block-table` | `build_block_table` via Python bridge (`GEN2_MODULES` or auto-detect) |
 | `apply-edits` | `edit_transaction` via Python bridge |
+| `trim-shell` | Native shell-output trimmer: strips ANSI, caret/underline rows, rustc gutters, third-party traceback frames, duplicate lines; keeps head, error blocks and tail within a character budget |
 | `serve` | Scheduler loop calling `job_store.tick` via Python (`once: true` for a single tick) |
 
 Environment:

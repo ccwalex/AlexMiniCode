@@ -88,3 +88,25 @@ def deterministic_check_core(path, content) -> dict | None:
     payload = {"path": path, "content": content}
     out = _invoke("check", payload)
     return out if isinstance(out, dict) else None
+
+
+def trim_shell_output_core(
+    text,
+    max_chars=8000,
+    keep_head_lines=5,
+    keep_tail_lines=60,
+    collapse_duplicates=True,
+    max_line_len=400,
+    mark_budget_cut=True,
+) -> dict | None:
+    payload = {
+        "text": text,
+        "max_chars": int(max_chars),
+        "keep_head_lines": int(keep_head_lines),
+        "keep_tail_lines": int(keep_tail_lines),
+        "collapse_duplicates": bool(collapse_duplicates),
+        "max_line_len": int(max_line_len),
+        "mark_budget_cut": bool(mark_budget_cut),
+    }
+    out = _invoke("trim-shell", payload)
+    return out if isinstance(out, dict) else None

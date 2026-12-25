@@ -12,6 +12,28 @@ from build_block_table import build_block_table  # noqa: E402
 from deterministic_code_checker import deterministic_code_check  # noqa: E402
 import gen2_core  # noqa: E402
 
+TRIM_SAMPLES = [
+    "error message: unexpected token\n                        ^^^^\nnext line\n",
+    (
+        "Traceback (most recent call last):\n"
+        '  File "/p/app.py", line 3, in <module>\n'
+        "    main()\n"
+        '  File "/usr/lib/python3.11/site-packages/pkg/x.py", line 9, in main\n'
+        "    raise ValueError('x')\n"
+        "ValueError: x\n"
+    ),
+    (
+        "error[E0308]: mismatched types\n"
+        " --> src/main.rs:3:5\n"
+        "  |\n"
+        "3 |     x\n"
+        "  |     ^ expected `u32`\n"
+        "  |\n"
+    ),
+    "\x1b[31m10%\r20%\r100% done\x1b[0m\nplain\n",
+    "a\nb\nb\nb\nc\nd\nd\nd\ne\n",
+]
+
 
 @unittest.skipUnless(gen2_core.binary_path(), "gen2-core binary not built")
 class Gen2CoreParityTests(unittest.TestCase):
@@ -78,6 +100,23 @@ class Gen2CoreParityTests(unittest.TestCase):
         )
         self.assertTrue(rust.get("success"), rust)
         self.assertEqual(py_blocks, rust.get("blocks"))
+
+    def test_trim_shell_matches_python(self):
+        from trim_shell_output import trim_shell_output
+
+        for sample in TRIM_SAMPLES:
+            rust = self._invoke("trim-shell", {"text": sample, "max_chars": 4000})
+            self.assertTrue(rust.get("success"), rust)
+            py = trim_shell_output(sample, max_chars=4000, use_core=False)
+            self.assertEqual(py["text"], rust["text"], msg=sample[:80])
+
+    def test_trim_shell_core_shim_uses_binary(self):
+        from trim_shell_output import trim_shell_output
+
+        sample = TRIM_SAMPLES[0]
+        core = gen2_core.trim_shell_output_core(sample)
+        self.assertIsInstance(core, dict)
+        self.assertEqual(core.get("text"), trim_shell_output(sample, use_core=False)["text"])
 
 
 if __name__ == "__main__":

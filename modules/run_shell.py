@@ -7,6 +7,7 @@ import time
 
 from cfg import CFG
 from docker_exec import get_shell_execution_from_env, maybe_remap_shell_output, maybe_wrap_for_job
+from trim_shell_output import trim_shell_output
 
 
 MODULE_METADATA = {
@@ -32,6 +33,33 @@ MODULE_METADATA = {
 
 _active_lock = threading.Lock()
 _active_shell: dict | None = None
+
+
+def shell_trim_enabled() -> bool:
+    raw = str(os.environ.get("GEN2_SHELL_TRIM", "on") or "on").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def _trim_via_core_enabled() -> bool:
+    """Opt-in: run the trimmer through the gen2-core binary instead of in-process.
+
+    Off by default. `run_shell` is a hot path that already forks the command, so
+    spawning a second process per capture is not worth it.
+    """
+    raw = str(os.environ.get("GEN2_SHELL_TRIM_CORE", "") or "").strip().lower()
+    return raw in ("1", "true", "on", "yes")
+
+
+def _trim_shell_text(text: str) -> str:
+    """Remove noise lines the model cannot use (caret rows, ANSI, dup lines)."""
+    if not text or not shell_trim_enabled():
+        return text
+    try:
+        result = trim_shell_output(text, use_core=_trim_via_core_enabled())
+    except Exception:
+        return text
+    trimmed = result.get("text") if isinstance(result, dict) else None
+    return trimmed if isinstance(trimmed, str) else text
 
 
 def _format_shell_capture(stdout: str, returncode: int) -> str:
@@ -194,6 +222,8 @@ def run_shell(cmd, run_id, force_host=False):
             (stdout or "").strip(),
             force_host=force_host,
         )
+        # Trim before formatting so the appended [exit code N] is never cut.
+        combined = _trim_shell_text(combined)
         output = _format_shell_capture(combined, returncode)
 
         if combined and combined != "(no output)":

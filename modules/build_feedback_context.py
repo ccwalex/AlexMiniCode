@@ -65,6 +65,26 @@ def truncate_text(text, max_chars, tail=False):
         return "[TRUNCATED]...\n" + text[-max_chars:]
     return text[:max_chars] + "\n...[TRUNCATED]"
 
+
+def trim_shell_text(text, max_chars=6000):
+    """Drop noise lines from a shell capture before it is truncated for the model.
+
+    Trimming is idempotent, so applying it to output that `run_shell` already
+    trimmed is harmless.
+    """
+    if not isinstance(text, str):
+        text = str(text)
+    if not text.strip():
+        return text
+    try:
+        from trim_shell_output import trim_shell_output
+
+        result = trim_shell_output(text, max_chars=max_chars, use_core=False)
+    except Exception:
+        return text
+    trimmed = result.get("text") if isinstance(result, dict) else None
+    return trimmed if isinstance(trimmed, str) and trimmed.strip() else text
+
 def build_shell_feedback_context(run_state, max_chars=8000, start_index=0):
     """Build shell-only feedback for tool_feedback_context."""
     if run_state is None:
@@ -79,10 +99,15 @@ def build_shell_feedback_context(run_state, max_chars=8000, start_index=0):
         start_index = 0
 
     if shells:
+        seen_blocks = set()
         for sh in shells[start_index:]:
             cmd = sh.get("cmd", "")
-            out = sh.get("output", "")
+            out = trim_shell_text(sh.get("output", ""))
             ok = sh.get("success")
+            signature = (str(cmd), str(out))
+            if signature in seen_blocks:
+                continue
+            seen_blocks.add(signature)
             ok_attr = (
                 f' success="{str(bool(ok)).lower()}"'
                 if ok is not None
@@ -120,6 +145,7 @@ def append_bounded(current, addition, max_chars=60000):
 def shell_feedback_from_execution_result(execution_result, run_state=None):
     """Extract shell-only feedback for tool_feedback_context."""
     blocks = []
+    seen_blocks = set()
     results = execution_result.get("results") or []
     for result in results:
         if not isinstance(result, dict) or result.get("url") != "/shell":
@@ -143,9 +169,14 @@ def shell_feedback_from_execution_result(execution_result, run_state=None):
         if not str(text or "").strip():
             text = result.get("error")
 
-        text = str(text or "").strip()
+        text = trim_shell_text(str(text or "").strip())
         if not text and not cmd:
             continue
+
+        signature = (cmd, text)
+        if signature in seen_blocks:
+            continue
+        seen_blocks.add(signature)
 
         blocks.append(f'<shell cmd="{cmd}" success="{str(ok).lower()}">')
         blocks.append(text or "(no output)")
@@ -403,9 +434,14 @@ def build_feedback_context(run_state, read_cache=None, max_chars=12000):
     # Shells
     feedback_parts.append("<shell_outputs>")
     if getattr(run_state, 'shells', []):
+        seen_shells = set()
         for sh in run_state.shells:
             cmd = sh.get('cmd', '')
-            out = sh.get('output', '')
+            out = trim_shell_text(sh.get('output', ''))
+            signature = (str(cmd), str(out))
+            if signature in seen_shells:
+                continue
+            seen_shells.add(signature)
             feedback_parts.append(f"Command: {cmd}")
             feedback_parts.append(truncate_text(out, 2000, tail=True))
     feedback_parts.append("</shell_outputs>")

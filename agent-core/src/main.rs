@@ -1,6 +1,7 @@
 mod block_table;
 mod check;
 mod python_bridge;
+mod shell_trim;
 mod write_file;
 
 use clap::{Parser, Subcommand};
@@ -24,6 +25,8 @@ enum Commands {
     #[command(name = "apply-edits")]
     ApplyEdits,
     Verify,
+    #[command(name = "trim-shell")]
+    TrimShell,
     Serve,
 }
 
@@ -43,6 +46,7 @@ fn main() {
         Commands::BlockTable => block_table::run(read_stdin_json()),
         Commands::ApplyEdits => block_table::apply_edits(read_stdin_json()),
         Commands::Verify => check::verify(read_stdin_json()),
+        Commands::TrimShell => shell_trim::run(read_stdin_json()),
         Commands::Serve => scheduler::run(read_stdin_json()),
     };
 
