@@ -578,6 +578,204 @@ def test_implement_tool_call_is_fed_back_without_running_worker():
         assert "review" in follow
 
 
+def test_stale_session_model_never_reaches_cursor_sdk():
+    """Regression: an OpenCode-era session must not pin the model after a switch."""
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    role_cfg = _cursor_role_cfg()
+
+    # A session persisted while the discussion role was still on OpenCode.
+    stale = dm.load_session()
+    stale.update(
+        {
+            "source": "opencode",
+            "model": "deepseek-v4-flash",
+            "effort": "l",
+            "max_tokens": 16384,
+            "cursor_agent_id": "",
+        }
+    )
+    dm.save_session(stale)
+
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]):
+        result = dm.discussion_send_message("after switching to cursor")
+
+    assert result["success"] is True
+    assert result["raw"]["discussion_cursor_mode"] == "bootstrap"
+    assert result["settings"]["source"] == "cursor"
+    assert result["settings"]["model"] == "composer-2.5"
+    created_model = _FakeAgentModule.created[0][1]["model"]
+    model_id = getattr(created_model, "id", created_model)
+    assert model_id == "composer-2.5", model_id
+    assert "deepseek" not in str(model_id)
+
+
+def test_model_config_change_clears_agent_between_turns():
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    role_cfg = _cursor_role_cfg()
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]):
+        dm.reset_session({"source": "cursor", "model": "composer-2.5"})
+        first = dm.discussion_send_message("hello")
+        agent_id = first["session"]["cursor_agent_id"]
+        assert agent_id
+
+        # Same Model Config: the agent is reused.
+        second = dm.discussion_send_message("again")
+        assert second["raw"]["discussion_cursor_mode"] == "continue"
+        assert dm.load_session()["cursor_agent_id"] == agent_id
+
+        # Model Config now points at a different model: start a fresh agent.
+        new_role_cfg = {**role_cfg, "model": "grok-4.6"}
+        with mock.patch("model_config.get_role_config", return_value=new_role_cfg), mock.patch(
+            "discussion_mode.get_role_config",
+            return_value=new_role_cfg,
+        ):
+            third = dm.discussion_send_message("after config change")
+
+    assert third["raw"]["discussion_cursor_mode"] == "bootstrap"
+    assert third["settings"]["model"] == "grok-4.6"
+    assert dm.load_session()["cursor_agent_model"] == "grok-4.6"
+    assert dm.load_session()["cursor_agent_id"] != agent_id
+
+
+def test_tool_results_survive_fallback_bootstrap():
+    """A fallback inside the tool loop must replay the subagent results."""
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    _FakeAgentModule.replies = [
+        '<tool_call>{"url": "/subagent", "payload": {"task": "inspect auth", "role": "review"}}</tool_call>',
+        "Summary of findings.",
+    ]
+    role_cfg = _cursor_role_cfg()
+    fallback_messages = []
+    def fake_execute(calls):
+        return [
+            {
+                "success": True,
+                "status": "done",
+                "role": "review",
+                "summary": "auth lives in a.py",
+                "artifacts": [],
+            }
+        ]
+
+    import call_llm
+
+    replies = [
+        '<tool_call>{"url": "/subagent", "payload": {"task": "inspect auth", "role": "review"}}</tool_call>',
+        "Summary of findings.",
+    ]
+
+    def capture_fallback(*args, **kwargs):
+        fallback_messages.append(kwargs.get("messages") or [])
+        text = replies.pop(0) if replies else "Summary of findings."
+        return {"content": text, "source": "cursor"}
+
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]), mock.patch(
+        "discussion_mode.execute_planning_review_subagents", side_effect=fake_execute
+    ), mock.patch.object(
+        clc, "continue_cursor_conversation", side_effect=RuntimeError("cursor down")
+    ), mock.patch.object(
+        clc, "bootstrap_cursor_conversation", side_effect=RuntimeError("cursor down")
+    ), mock.patch.object(call_llm, "call_llm_role", side_effect=capture_fallback):
+        dm.reset_session({"source": "cursor", "model": "composer-2.5"})
+        result = dm.discussion_send_message("look at auth")
+
+    assert result["success"] is True
+    # The tool-loop follow-up fell back, and its transcript carries the summary.
+    assert fallback_messages, "fallback was never invoked"
+    joined = "\n".join(
+        str(item.get("content") or "")
+        for item in fallback_messages[-1]
+        if isinstance(item, dict)
+    )
+    assert "auth lives in a.py" in joined
+
+
+def test_subagent_exception_becomes_tool_error():
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    _FakeAgentModule.replies = [
+        '<tool_call>{"url": "/subagent", "payload": {"task": "inspect", "role": "review"}}</tool_call>',
+        "Could not inspect, here is a plan.\n<plan># Plan</plan>",
+    ]
+    role_cfg = _cursor_role_cfg()
+
+    def exploding_execute(calls):
+        raise RuntimeError("worker spawn failed")
+
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]), mock.patch(
+        "discussion_mode.execute_planning_review_subagents",
+        side_effect=exploding_execute,
+    ):
+        dm.reset_session({"source": "cursor", "model": "composer-2.5"})
+        result = dm.discussion_send_message("inspect please")
+
+    assert result["success"] is True
+    assert result["assistant_message"].startswith("Could not inspect")
+    follow = _FakeAgentModule.created[0][0].sent[1]
+    assert follow.startswith("<tool_error>")
+    assert "worker spawn failed" in follow
+
+
+def test_retryable_bootstrap_failure_keeps_agent_id():
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    role_cfg = _cursor_role_cfg()
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]):
+        dm.reset_session({"source": "cursor", "model": "composer-2.5"})
+        first = dm.discussion_send_message("hello")
+        agent_id = first["session"]["cursor_agent_id"]
+
+        import call_llm
+
+        def retryable_bootstrap(*args, **kwargs):
+            raise RuntimeError("model unavailable due to high demand")
+
+        with mock.patch.object(
+            clc, "bootstrap_cursor_conversation", side_effect=retryable_bootstrap
+        ), mock.patch.object(
+            call_llm,
+            "call_llm_role",
+            side_effect=lambda *a, **k: {"content": "fallback", "source": "cursor"},
+        ):
+            # Drop the handle so the turn must re-bootstrap.
+            clc._AGENT_HANDLES.clear()
+            dm.save_session({**dm.load_session(), "cursor_agent_id": ""})
+            result = dm.discussion_send_message("transient failure")
+
+    assert result["success"] is True
+    session = dm.load_session()
+    assert session["cursor_last_mode"] == "one_shot_fallback"
+    assert "high demand" in session["cursor_last_error"]
+
+
+def test_diagnose_reports_settings_mismatch():
+    tmp, cfg_mod, dm, clc = _prepare_cursor_discussion()
+    role_cfg = _cursor_role_cfg()
+    with mock.patch("model_config.get_role_config", return_value=role_cfg), mock.patch(
+        "discussion_mode.get_role_config",
+        return_value=role_cfg,
+    ), mock.patch("discussion_mode.load_decisions", return_value=[]):
+        report = dm.discussion_diagnose({"source": "cursor", "model": "composer-2.5"})
+
+    assert report["settings"]["source"] == "cursor"
+    names = {item["name"]: item for item in report["checks"]}
+    assert names["settings_model_matches_source"]["ok"] is True
+    assert "cursor_sdk" in report
+
+
 def main() -> int:
     test_bootstrap_and_continue_delta_only()
     test_reset_clears_cursor_agent()
@@ -590,6 +788,12 @@ def main() -> int:
     test_planning_chat_turn_skips_subagent()
     test_invalid_tool_call_is_fed_back_not_raised()
     test_implement_tool_call_is_fed_back_without_running_worker()
+    test_stale_session_model_never_reaches_cursor_sdk()
+    test_model_config_change_clears_agent_between_turns()
+    test_tool_results_survive_fallback_bootstrap()
+    test_subagent_exception_becomes_tool_error()
+    test_retryable_bootstrap_failure_keeps_agent_id()
+    test_diagnose_reports_settings_mismatch()
     print("DISCUSSION CURSOR CONTINUATION TESTS PASSED")
     return 0
 

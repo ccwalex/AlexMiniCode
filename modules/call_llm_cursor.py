@@ -32,7 +32,21 @@ MODULE_METADATA = {
                 "timeout": "int | None",
             },
             "outputs": "dict with content/text fields",
-        }
+        },
+        {
+            "name": "cursor_sdk_status",
+            "inputs": {},
+            "outputs": "dict with installed, version, api_key_set, and capability flags",
+        },
+        {
+            "name": "probe_cursor_conversation",
+            "inputs": {
+                "model": "str Cursor model id",
+                "thinking": "str effort level",
+                "cursor_params": "list | None",
+            },
+            "outputs": "dict reporting bootstrap and resume/continue success",
+        },
     ],
 }
 
@@ -227,18 +241,48 @@ def _build_agent_options(model_value, api_key, cwd=None):
         setting_sources=[],
     )
 
-    return AgentOptions(
-        api_key=api_key,
-        model=model_value,
-        local=local_opts,
-        # tools=[] is text-only: Gen2 parses /subagent tool calls from the reply.
-        tools=[],
+    # tools=[] is text-only: Gen2 parses /subagent tool calls from the reply.
+    # Older cursor-sdk releases do not accept `tools`, so only pass it when the
+    # installed AgentOptions declares it; otherwise the agent keeps its default
+    # toolset rather than failing every call.
+    kwargs = {
+        "api_key": api_key,
+        "model": model_value,
+        "local": local_opts,
+    }
+    if _supports_kwarg(AgentOptions, "tools"):
+        kwargs["tools"] = []
+    return AgentOptions(**kwargs)
+
+
+_SUPPORT_CACHE: dict[str, bool] = {}
+
+
+def _supports_kwarg(target, name: str) -> bool:
+    """True when target's signature accepts `name`; unknown targets assume yes."""
+    key = f"{getattr(target, '__module__', '')}.{getattr(target, '__qualname__', target)}.{name}"
+    if key in _SUPPORT_CACHE:
+        return _SUPPORT_CACHE[key]
+
+    import inspect
+
+    try:
+        signature = inspect.signature(target)
+    except (TypeError, ValueError):
+        _SUPPORT_CACHE[key] = True
+        return True
+
+    parameters = signature.parameters
+    supported = name in parameters or any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
     )
+    _SUPPORT_CACHE[key] = supported
+    return supported
 
 
 def _invoke_agent(factory, *args, **kwargs):
     client = _get_cursor_client()
-    if client is not None:
+    if client is not None and _supports_kwarg(factory, "client"):
         kwargs.setdefault("client", client)
     try:
         return factory(*args, **kwargs)
@@ -250,13 +294,16 @@ def _invoke_agent(factory, *args, **kwargs):
 def _create_cursor_agent(options):
     from cursor_sdk import Agent
 
-    return _invoke_agent(
-        Agent.create,
-        api_key=options.api_key,
-        model=options.model,
-        local=options.local,
-        tools=options.tools,
-    )
+    # Older releases take the options object positionally instead of keywords.
+    if _supports_kwarg(Agent.create, "model"):
+        return _invoke_agent(
+            Agent.create,
+            api_key=options.api_key,
+            model=options.model,
+            local=options.local,
+            **({"tools": []} if _supports_kwarg(Agent.create, "tools") else {}),
+        )
+    return _invoke_agent(Agent.create, options)
 
 
 def _resume_cursor_agent(agent_id, options):
@@ -516,6 +563,83 @@ def _effort_was_applied(model_id: str, used_params) -> bool:
     return False
 
 
+def cursor_sdk_status() -> dict:
+    """Describe the installed cursor-sdk without performing a model call."""
+    status = {
+        "installed": False,
+        "version": "",
+        "error": "",
+        "api_key_set": bool(os.environ.get("CURSOR_API_KEY", "").strip()),
+        "bridge_available": False,
+        "tools_option": False,
+        "client_kwarg": False,
+    }
+    try:
+        import cursor_sdk
+    except Exception as exc:
+        status["error"] = f"cursor-sdk is not importable: {exc}"
+        return status
+
+    status["installed"] = True
+    status["version"] = str(getattr(cursor_sdk, "__version__", "") or "")
+    status["bridge_available"] = callable(getattr(getattr(cursor_sdk, "CursorClient", None), "launch_bridge", None))
+    agent_options = getattr(cursor_sdk, "AgentOptions", None)
+    agent = getattr(cursor_sdk, "Agent", None)
+    if agent_options is not None:
+        status["tools_option"] = _supports_kwarg(agent_options, "tools")
+    if agent is not None:
+        status["client_kwarg"] = _supports_kwarg(agent.create, "client")
+    return status
+
+
+def probe_cursor_conversation(model, thinking="medium", cursor_params=None) -> dict:
+    """Exercise create -> send -> resume -> send once and report each step."""
+    result = {
+        "model": str(model or ""),
+        "bootstrap_ok": False,
+        "bootstrap_error": "",
+        "continue_ok": False,
+        "continue_error": "",
+        "agent_id": "",
+    }
+    try:
+        boot = bootstrap_cursor_conversation(
+            [{"role": "user", "content": "Reply with the single word: ok"}],
+            model=model,
+            thinking=thinking,
+            cursor_params=cursor_params,
+        )
+    except Exception as exc:
+        result["bootstrap_error"] = str(exc)
+        return result
+
+    result["bootstrap_ok"] = True
+    agent_id = str((boot or {}).get("agent_id") or "").strip()
+    result["agent_id"] = agent_id
+    if not agent_id:
+        result["continue_error"] = "bootstrap returned no agent id"
+        return result
+
+    # Drop the in-process handle so the continue path must Agent.resume, which
+    # is the case that fails on a machine with a version-skewed SDK.
+    forget_cached_agent_handle(agent_id)
+    try:
+        cont = continue_cursor_conversation(
+            agent_id,
+            "Reply with the single word: ok",
+            model=model,
+            thinking=thinking,
+            cursor_params=cursor_params,
+        )
+    except Exception as exc:
+        result["continue_error"] = str(exc)
+        return result
+
+    result["continue_ok"] = True
+    result["continue_agent_id"] = str((cont or {}).get("agent_id") or "")
+    return result
+
+
 if __name__ == "__main__":
     assert _messages_to_prompt(
         [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
@@ -530,4 +654,9 @@ if __name__ == "__main__":
     )
     assert attempts[0] == [{"id": "fast", "value": "false"}]
     assert attempts[-1] == []
+    assert _supports_kwarg(lambda **kwargs: None, "anything") is True
+    assert _supports_kwarg(lambda a, b=1: None, "b") is True
+    assert _supports_kwarg(lambda a, b=1: None, "tools") is False
+    status = cursor_sdk_status()
+    assert status["installed"] is False or status["version"] is not None
     print("CALL_LLM_CURSOR SELF TEST PASSED")

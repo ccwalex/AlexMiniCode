@@ -227,6 +227,7 @@ Do not allow shell redirection for file writes.</textarea>
 <div class="small">Optional LLM chat to resolve selected conflicts. Draft <code>&lt;project&gt;</code> / <code>&lt;plan&gt;</code> tags in any response load into the editors. Type <b>[END]</b> to request final complete drafts.</div>
 <div id="chatLog" class="chat-log"></div>
 <div class="config-summary">Discussion LLM: <span id="discSettingsSummary">loading...</span> (configure via Model Config)</div>
+<div class="config-summary">Cursor agent: <span id="discCursorStatus">—</span> <button class="secondary" onclick="diagnoseDiscussion()">Diagnose</button></div>
 <textarea id="discInput" rows="4" placeholder="Discuss conflicts, ambiguities, or required plan changes..."></textarea>
 <button id="discSendBtn" onclick="sendDiscussion()">Send</button>
 <button id="discEndBtn" class="secondary" onclick="sendDiscussionEnd()">Send [END]</button>
@@ -2026,6 +2027,44 @@ function toggleDecision(index, checked){
 
 function applyDiscussionSettings(settings){
   discSettingsSummary.textContent=formatRoleSummary(settings);
+  renderCursorStatus(settings);
+}
+
+function renderCursorStatus(settings){
+  const session=discussionSession||{};
+  const mode=String(session.cursor_last_mode||'');
+  const error=String(session.cursor_last_error||'');
+  const agentId=String(session.cursor_agent_id||'');
+  const source=String((settings||{}).source||'');
+  if(source!=='cursor'){
+    discCursorStatus.textContent='not used (source is '+(source||'opencode')+')';
+    discCursorStatus.title='';
+    return;
+  }
+  if(!mode){
+    discCursorStatus.textContent=agentId?'idle ('+agentId+')':'no agent yet — next message bootstraps one';
+    discCursorStatus.title='';
+    return;
+  }
+  const label=mode==='continue'?'continued '+agentId:mode==='bootstrap'?'new agent '+agentId:'fell back to one-shot call';
+  discCursorStatus.textContent=error?label+' — '+error:label;
+  discCursorStatus.title=error||'';
+}
+
+async function diagnoseDiscussion(){
+  discCursorStatus.textContent='diagnosing…';
+  try{
+    const d=await api('/api/discussion/diagnose');
+    const failed=(d.checks||[]).filter(c=>!c.ok);
+    if(!d.success){
+      discCursorStatus.textContent='diagnosis failed: '+failed.map(c=>c.name+(c.detail?' ('+c.detail+')':'')).join('; ');
+      return;
+    }
+    const sdk=d.cursor_sdk||{};
+    discCursorStatus.textContent='ok — sdk '+(sdk.version||'unknown')+(sdk.tools_option?'':' (no tools option)')+', agent '+(d.session?.cursor_agent_id||'none');
+  }catch(e){
+    discCursorStatus.textContent='diagnosis failed: '+(e.message||e);
+  }
 }
 
 function populatePlanningEditors(ctx){

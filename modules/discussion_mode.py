@@ -59,12 +59,40 @@ MODULE_METADATA = {
             },
             "outputs": "dict with updated session and assistant response",
         },
+        {
+            "name": "resolve_discussion_settings",
+            "inputs": {
+                "session": "dict discussion session state",
+                "defaults": "dict optional Model Config defaults",
+            },
+            "outputs": "dict resolved settings; Model Config wins over cached session values",
+        },
+        {
+            "name": "discussion_diagnose",
+            "inputs": {"defaults": "dict optional Model Config defaults"},
+            "outputs": "dict with settings, cursor_sdk status, and pass/fail checks",
+        },
     ],
 }
 
 PROJECT_REL = "agent_memory/core/project.md"
 PLAN_REL = "agent_memory/planning/current_plan.md"
 SESSION_REL = os.path.join("agent_memory", "discussion", "session.json")
+
+# Model ids that only exist on the OpenCode backend. Sending one of these to the
+# Cursor SDK is the classic stale-session failure: source says cursor but the
+# model id was cached from a session created while the role was on OpenCode.
+LEGACY_OPENCODE_MODEL_IDS = {
+    "mini",
+    "nova",
+    "5.3-codex",
+    "luna",
+    "terra",
+    "pro",
+    "gemini-3.5-flash",
+    "deepseek-v4-flash",
+    "kimi-k2.7-code",
+}
 
 END_TOKEN = "[END]"
 END_FINALIZATION_NUDGE = (
@@ -256,6 +284,7 @@ def load_session() -> dict:
     data.setdefault("has_pending_proposals", False)
     data.setdefault("end_triggered", False)
     defaults = discussion_defaults()
+    data.setdefault("source", defaults["source"])
     data.setdefault("model", defaults["model"])
     data.setdefault("effort", defaults["effort"])
     data.setdefault("max_tokens", defaults["max_tokens"])
@@ -264,6 +293,8 @@ def load_session() -> dict:
     data.setdefault("cursor_agent_model", "")
     data.setdefault("cursor_agent_params", [])
     data.setdefault("cursor_context_hash", "")
+    data.setdefault("cursor_last_mode", "")
+    data.setdefault("cursor_last_error", "")
     data.setdefault("updated_at", _now_iso())
     return data
 
@@ -289,6 +320,8 @@ def clear_cursor_conversation_session(session: dict | None = None) -> dict:
     session["cursor_agent_model"] = ""
     session["cursor_agent_params"] = []
     session["cursor_context_hash"] = ""
+    session["cursor_last_mode"] = ""
+    session["cursor_last_error"] = ""
     return session
 
 
@@ -305,6 +338,7 @@ def reset_session(defaults: dict | None = None) -> dict:
         "pending_plan": "",
         "has_pending_proposals": False,
         "end_triggered": False,
+        "source": settings["source"],
         "model": settings["model"],
         "effort": settings["effort"],
         "max_tokens": settings["max_tokens"],
@@ -313,6 +347,8 @@ def reset_session(defaults: dict | None = None) -> dict:
         "cursor_agent_model": "",
         "cursor_agent_params": [],
         "cursor_context_hash": "",
+        "cursor_last_mode": "",
+        "cursor_last_error": "",
         "updated_at": _now_iso(),
     }
     return save_session(session)
@@ -359,6 +395,7 @@ def discussion_update_settings(
     effort=None,
     max_tokens=None,
     source=None,
+    cursor_params=None,
     defaults: dict | None = None,
     session: dict | None = None,
 ) -> dict:
@@ -368,6 +405,7 @@ def discussion_update_settings(
         effort=session.get("effort"),
         max_tokens=session.get("max_tokens"),
         source=session.get("source"),
+        cursor_params=session.get("cursor_params"),
         defaults=defaults,
     )
     settings = normalize_discussion_settings(
@@ -375,6 +413,7 @@ def discussion_update_settings(
         effort=effort,
         max_tokens=max_tokens,
         source=source,
+        cursor_params=cursor_params,
         defaults=defaults,
     )
     if (
@@ -383,9 +422,77 @@ def discussion_update_settings(
         or settings["cursor_params"] != prior_settings["cursor_params"]
     ):
         clear_cursor_conversation_session(session)
+    session["settings_override"] = dict(settings)
+    session["override_base"] = _settings_fingerprint(discussion_defaults(defaults))
     session.update(settings)
     save_session(session)
     return {"success": True, "settings": settings, "session": session, "note": "Discussion LLM settings come from global Model Config."}
+
+
+def _agent_selection_matches(session: dict, settings: dict) -> bool:
+    """True when the stored Cursor agent was created with these exact settings."""
+    stored_model = str(session.get("cursor_agent_model") or "").strip()
+    stored_params = normalize_cursor_params(session.get("cursor_agent_params"))
+    return bool(
+        stored_model
+        and stored_model == str(settings.get("model") or "").strip()
+        and stored_params == normalize_cursor_params(settings.get("cursor_params"))
+    )
+
+
+def _settings_fingerprint(settings: dict) -> str:
+    payload = json.dumps(
+        {
+            "source": str(settings.get("source") or ""),
+            "model": str(settings.get("model") or ""),
+            "effort": str(settings.get("effort") or ""),
+            "max_tokens": int(settings.get("max_tokens") or 0),
+            "cursor_params": normalize_cursor_params(settings.get("cursor_params")),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def resolve_discussion_settings(
+    session: dict | None = None,
+    defaults: dict | None = None,
+) -> dict:
+    """Resolve discussion settings with Model Config as the source of truth.
+
+    The session may carry an explicit per-session override (set through
+    discussion_update_settings). That override is honored only while Model
+    Config is unchanged; editing the discussion role in Model Config
+    invalidates it. This is what stops a model id cached from an
+    OpenCode-era session (deepseek-v4-flash) from being sent to the Cursor
+    SDK after the role was switched to Cursor — the failure that forced every
+    turn into the one-shot fallback.
+    """
+    session = session if isinstance(session, dict) else load_session()
+    base = normalize_discussion_settings(defaults=defaults)
+    base_key = _settings_fingerprint(base)
+
+    override = session.get("settings_override")
+    if isinstance(override, dict) and session.get("override_base") == base_key:
+        settings = normalize_discussion_settings(
+            model=override.get("model"),
+            effort=override.get("effort"),
+            max_tokens=override.get("max_tokens"),
+            source=override.get("source"),
+            cursor_params=override.get("cursor_params"),
+            defaults=defaults,
+        )
+    else:
+        settings = base
+        session.pop("settings_override", None)
+        session.pop("override_base", None)
+
+    if not _agent_selection_matches(session, settings):
+        # A different model/param selection cannot continue the old agent; drop
+        # it now so the next turn bootstraps cleanly instead of failing first.
+        clear_cursor_conversation_session(session)
+    session.update(settings)
+    return settings
 
 
 def build_discussion_context_body(
@@ -579,6 +686,11 @@ def _can_continue_cursor_session(session: dict, model: str, cursor_params) -> bo
     return bool(agent_id and stored_model == str(model or "").strip() and stored_params == current_params)
 
 
+def _record_cursor_outcome(session: dict, mode: str, error=None) -> None:
+    session["cursor_last_mode"] = str(mode or "")
+    session["cursor_last_error"] = str(error or "").strip()[:2000]
+
+
 def _call_discussion_llm(
     *,
     session: dict,
@@ -595,6 +707,7 @@ def _call_discussion_llm(
         bootstrap_cursor_conversation,
         continue_cursor_conversation,
     )
+    from llm_fallback import is_retryable_llm_error
     from opencode_session import session_for
 
     source = str(settings.get("source") or "opencode").strip().lower()
@@ -632,6 +745,7 @@ def _call_discussion_llm(
                 cursor_params=cursor_params,
                 context_hash=context_hash,
             )
+            _record_cursor_outcome(session, "continue")
             result["discussion_cursor_mode"] = "continue"
             return result
         except Exception as exc:
@@ -658,6 +772,7 @@ def _call_discussion_llm(
                     cursor_params=cursor_params,
                     context_hash=context_hash,
                 )
+                _record_cursor_outcome(session, "continue")
                 result["discussion_cursor_mode"] = "continue"
                 return result
             except Exception as retry_exc:
@@ -681,6 +796,7 @@ def _call_discussion_llm(
             cursor_params=cursor_params,
             context_hash=context_hash,
         )
+        _record_cursor_outcome(session, "bootstrap")
         result["discussion_cursor_mode"] = "bootstrap"
         return result
     except Exception as bootstrap_exc:
@@ -688,7 +804,13 @@ def _call_discussion_llm(
             f"[Discussion Cursor] bootstrap failed: {bootstrap_exc}; "
             "falling back to one-shot call_llm_role"
         )
-        clear_cursor_conversation_session(session)
+        # A transient outage must not erase the agent id: the next turn should be
+        # able to Agent.resume the same conversation instead of starting over.
+        if is_retryable_llm_error(bootstrap_exc):
+            _record_cursor_outcome(session, "one_shot_fallback", bootstrap_exc)
+        else:
+            clear_cursor_conversation_session(session)
+            _record_cursor_outcome(session, "one_shot_fallback", bootstrap_exc)
         result = call_llm_role(
             role="discussion",
             messages=llm_messages,
@@ -753,9 +875,20 @@ def _run_planning_tool_loop(
         if parsed.get("error"):
             follow_up = format_planning_tool_error(parsed["error"])
         else:
-            results = execute_planning_review_subagents(parsed.get("calls") or [])
-            follow_up = format_planning_subagent_results(results)
+            try:
+                results = execute_planning_review_subagents(parsed.get("calls") or [])
+            except Exception as exc:
+                # A failing worker must degrade to feedback for the model, not
+                # abort the user's turn and lose their message.
+                follow_up = format_planning_tool_error(
+                    f"review subagent execution failed: {exc}"
+                )
+            else:
+                follow_up = format_planning_subagent_results(results)
 
+        # Keep the tool exchange in the transcript handed to every later call:
+        # a fallback bootstrap replays this list, and without it the model
+        # repeats the same <tool_call> until the loop cap.
         llm_messages = list(llm_messages) + [
             {"role": "assistant", "content": assistant_text},
             {"role": "user", "content": follow_up},
@@ -786,12 +919,7 @@ def _run_planning_tool_loop(
 def discussion_context(defaults: dict | None = None) -> dict:
     session = load_session()
     resolved_defaults = discussion_defaults(defaults)
-    settings = normalize_discussion_settings(
-        model=session.get("model"),
-        effort=session.get("effort"),
-        max_tokens=session.get("max_tokens"),
-        defaults=resolved_defaults,
-    )
+    settings = resolve_discussion_settings(session, resolved_defaults)
     return {
         "decisions": load_decisions(),
         "project": _safe_read_rel(PROJECT_REL),
@@ -818,17 +946,19 @@ def discussion_send_message(
         return {"success": False, "error": "message required"}
 
     session = session if isinstance(session, dict) else load_session()
-    settings = normalize_discussion_settings(
-        model=session.get("model"),
-        effort=session.get("effort"),
-        max_tokens=session.get("max_tokens"),
-        source=session.get("source"),
-        defaults=defaults,
-    )
+    # Model Config wins over the settings cached in the session, so a role
+    # switch (e.g. OpenCode -> Cursor) applies on the very next message.
+    resolved_defaults = discussion_defaults(defaults)
+    if model is not None:
+        resolved_defaults["model"] = model
+    if effort is not None:
+        resolved_defaults["effort"] = effort
+    if max_tokens is not None:
+        resolved_defaults["max_tokens"] = max_tokens
+    settings = resolve_discussion_settings(session, resolved_defaults)
     model = settings["model"]
     effort = settings["effort"]
     max_tokens = settings["max_tokens"]
-    session.update(settings)
 
     all_decisions = load_decisions()
 
@@ -924,6 +1054,8 @@ def discussion_send_message(
         "is_end": is_end,
         "settings": settings,
         "session": session,
+        "cursor_last_mode": session.get("cursor_last_mode", ""),
+        "cursor_last_error": session.get("cursor_last_error", ""),
         "raw": raw,
     }
 
@@ -974,6 +1106,65 @@ def discussion_discard_files() -> dict:
     session["phase"] = "resolve"
     save_session(session)
     return {"success": True, "session": session}
+
+
+def discussion_diagnose(defaults: dict | None = None) -> dict:
+    """Report why the Cursor discussion path is (or is not) usable here."""
+    session = load_session()
+    resolved_defaults = discussion_defaults(defaults)
+    settings = resolve_discussion_settings(session, resolved_defaults)
+    report = {
+        "success": True,
+        "settings": settings,
+        "defaults": resolved_defaults,
+        "session": {
+            "cursor_agent_id": session.get("cursor_agent_id", ""),
+            "cursor_agent_model": session.get("cursor_agent_model", ""),
+            "cursor_agent_params": session.get("cursor_agent_params", []),
+            "cursor_last_mode": session.get("cursor_last_mode", ""),
+            "cursor_last_error": session.get("cursor_last_error", ""),
+        },
+        "cursor_sdk": {},
+        "checks": [],
+    }
+
+    def check(name, ok, detail=""):
+        report["checks"].append({"name": name, "ok": bool(ok), "detail": str(detail)})
+
+    check(
+        "settings_model_matches_source",
+        not (
+            str(settings.get("source") or "").lower() == "cursor"
+            and str(settings.get("model") or "").strip().lower() in LEGACY_OPENCODE_MODEL_IDS
+        ),
+        f"source={settings.get('source')} model={settings.get('model')}",
+    )
+
+    from call_llm_cursor import cursor_sdk_status
+
+    status = cursor_sdk_status()
+    report["cursor_sdk"] = status
+    check("cursor_sdk_installed", status.get("installed"), status.get("error") or status.get("version"))
+    check("cursor_api_key_set", status.get("api_key_set"), "CURSOR_API_KEY")
+
+    if str(settings.get("source") or "").lower() == "cursor" and status.get("installed"):
+        try:
+            from call_llm_cursor import probe_cursor_conversation
+
+            probe = probe_cursor_conversation(
+                model=settings["model"],
+                thinking=_normalize_effort(settings.get("effort")),
+                cursor_params=settings.get("cursor_params"),
+            )
+            report["probe"] = probe
+            check("bootstrap", probe.get("bootstrap_ok"), probe.get("bootstrap_error", ""))
+            check("continue", probe.get("continue_ok"), probe.get("continue_error", ""))
+        except Exception as exc:
+            report["probe"] = {"error": str(exc)}
+            check("probe", False, exc)
+
+    report["success"] = all(item["ok"] for item in report["checks"])
+    return report
 
 
 def discussion_resolve_entries(resolved_entries: list[dict]) -> dict:

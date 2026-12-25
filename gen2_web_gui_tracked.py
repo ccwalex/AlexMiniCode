@@ -1600,11 +1600,16 @@ def discussion_gui_defaults():
         'model': cfg.get('model'),
         'effort': cfg.get('effort'),
         'max_tokens': cfg.get('max_tokens'),
+        'cursor_params': cfg.get('cursor_params') or [],
     }
 def discussion_bootstrap():
     ensure_module_path()
     from modules.discussion_mode import discussion_context
     return discussion_context(defaults=discussion_gui_defaults())
+def discussion_diagnose():
+    ensure_module_path()
+    from modules.discussion_mode import discussion_diagnose as diagnose
+    return diagnose(defaults=discussion_gui_defaults())
 def discussion_reset():
     ensure_module_path()
     from modules.discussion_mode import reset_session
@@ -1622,7 +1627,13 @@ def discussion_post_message(data):
 def discussion_update_settings(data):
     ensure_module_path()
     from modules.discussion_mode import discussion_update_settings, load_session
+    data = data if isinstance(data, dict) else {}
     return discussion_update_settings(
+        model=data.get('model'),
+        effort=data.get('effort'),
+        max_tokens=data.get('max_tokens'),
+        source=data.get('source'),
+        cursor_params=data.get('cursor_params'),
         defaults=discussion_gui_defaults(),
         session=load_session(),
     )
@@ -1743,6 +1754,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/subagent/status': return jresp(self,subagent_status())
             if path=='/api/llm_memory': return jresp(self,llm_memory_api())
             if path=='/api/discussion/context': return jresp(self,discussion_bootstrap())
+            if path=='/api/discussion/diagnose': return jresp(self,discussion_diagnose())
             if path=='/api/model_config': return jresp(self,model_config_bootstrap())
             if path=='/api/docker/config': return jresp(self,docker_config_bootstrap())
             if path=='/api/docker/containers': return jresp(self,docker_containers_api())
