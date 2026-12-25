@@ -13,6 +13,8 @@ from deterministic_code_checker import deterministic_code_check  # noqa: E402
 import gen2_core  # noqa: E402
 
 TRIM_SAMPLES = [
+    # No error: must pass through byte-for-byte in error-only mode.
+    "\x1b[32mok\x1b[0m\nfoo\nfoo\nfoo\n    ^^^^",
     "error message: unexpected token\n                        ^^^^\nnext line\n",
     (
         "Traceback (most recent call last):\n"
@@ -30,6 +32,8 @@ TRIM_SAMPLES = [
         "  |     ^ expected `u32`\n"
         "  |\n"
     ),
+    "error: boom\nerror: boom\nerror: boom\nend\n",
+    # Whole-capture mode fixtures.
     "\x1b[31m10%\r20%\r100% done\x1b[0m\nplain\n",
     "a\nb\nb\nb\nc\nd\nd\nd\ne\n",
 ]
@@ -104,16 +108,24 @@ class Gen2CoreParityTests(unittest.TestCase):
     def test_trim_shell_matches_python(self):
         from trim_shell_output import trim_shell_output
 
-        for sample in TRIM_SAMPLES:
-            rust = self._invoke("trim-shell", {"text": sample, "max_chars": 4000})
-            self.assertTrue(rust.get("success"), rust)
-            py = trim_shell_output(sample, max_chars=4000, use_core=False)
-            self.assertEqual(py["text"], rust["text"], msg=sample[:80])
+        for error_only in (True, False):
+            for sample in TRIM_SAMPLES:
+                rust = self._invoke(
+                    "trim-shell",
+                    {"text": sample, "max_chars": 4000, "error_only": error_only},
+                )
+                self.assertTrue(rust.get("success"), rust)
+                py = trim_shell_output(
+                    sample, max_chars=4000, error_only=error_only, use_core=False
+                )
+                self.assertEqual(
+                    py["text"], rust["text"], msg=f"error_only={error_only} {sample[:60]!r}"
+                )
 
     def test_trim_shell_core_shim_uses_binary(self):
         from trim_shell_output import trim_shell_output
 
-        sample = TRIM_SAMPLES[0]
+        sample = TRIM_SAMPLES[1]
         core = gen2_core.trim_shell_output_core(sample)
         self.assertIsInstance(core, dict)
         self.assertEqual(core.get("text"), trim_shell_output(sample, use_core=False)["text"])

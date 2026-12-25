@@ -66,15 +66,18 @@ def truncate_text(text, max_chars, tail=False):
     return text[:max_chars] + "\n...[TRUNCATED]"
 
 
-def trim_shell_text(text, max_chars=6000):
-    """Drop noise lines from a shell capture before it is truncated for the model.
+def trim_shell_text(text, max_chars=6000, success=None):
+    """Drop noise lines from a failing shell capture before it reaches the model.
 
-    Trimming is idempotent, so applying it to output that `run_shell` already
-    trimmed is harmless.
+    Only failing captures are trimmed; successful output is passed through
+    untouched. Trimming is idempotent, so applying it to output that `run_shell`
+    already trimmed is harmless.
     """
     if not isinstance(text, str):
         text = str(text)
     if not text.strip():
+        return text
+    if success is not None and success:
         return text
     try:
         from trim_shell_output import trim_shell_output
@@ -102,8 +105,8 @@ def build_shell_feedback_context(run_state, max_chars=8000, start_index=0):
         seen_blocks = set()
         for sh in shells[start_index:]:
             cmd = sh.get("cmd", "")
-            out = trim_shell_text(sh.get("output", ""))
             ok = sh.get("success")
+            out = trim_shell_text(sh.get("output", ""), success=ok)
             signature = (str(cmd), str(out))
             if signature in seen_blocks:
                 continue
@@ -169,7 +172,7 @@ def shell_feedback_from_execution_result(execution_result, run_state=None):
         if not str(text or "").strip():
             text = result.get("error")
 
-        text = trim_shell_text(str(text or "").strip())
+        text = trim_shell_text(str(text or "").strip(), success=ok)
         if not text and not cmd:
             continue
 
@@ -437,7 +440,7 @@ def build_feedback_context(run_state, read_cache=None, max_chars=12000):
         seen_shells = set()
         for sh in run_state.shells:
             cmd = sh.get('cmd', '')
-            out = trim_shell_text(sh.get('output', ''))
+            out = trim_shell_text(sh.get('output', ''), success=sh.get('success'))
             signature = (str(cmd), str(out))
             if signature in seen_shells:
                 continue

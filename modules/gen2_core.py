@@ -92,6 +92,7 @@ def deterministic_check_core(path, content) -> dict | None:
 
 def trim_shell_output_core(
     text,
+    error_only=True,
     max_chars=8000,
     keep_head_lines=5,
     keep_tail_lines=60,
@@ -101,6 +102,7 @@ def trim_shell_output_core(
 ) -> dict | None:
     payload = {
         "text": text,
+        "error_only": bool(error_only),
         "max_chars": int(max_chars),
         "keep_head_lines": int(keep_head_lines),
         "keep_tail_lines": int(keep_tail_lines),

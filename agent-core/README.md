@@ -19,7 +19,7 @@ Binary: `target/release/gen2-core`
 | `verify` | Baseline-aware Python check for `.py`; otherwise same as `check` |
 | `block-table` | `build_block_table` via Python bridge (`GEN2_MODULES` or auto-detect) |
 | `apply-edits` | `edit_transaction` via Python bridge |
-| `trim-shell` | Native shell-output trimmer: strips ANSI, caret/underline rows, rustc gutters, third-party traceback frames, duplicate lines; keeps head, error blocks and tail within a character budget |
+| `trim-shell` | Native shell-output trimmer. Default `error_only` mode leaves text without errors byte-for-byte and touches only error regions (strips ANSI, caret/underline rows, rustc gutters, third-party traceback frames, consecutive duplicate lines). `error_only: false` enables the whole-capture pipeline with a head/error/tail character budget |
 | `serve` | Scheduler loop calling `job_store.tick` via Python (`once: true` for a single tick) |
 
 Environment:

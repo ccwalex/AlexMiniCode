@@ -50,9 +50,14 @@ def _trim_via_core_enabled() -> bool:
     return raw in ("1", "true", "on", "yes")
 
 
-def _trim_shell_text(text: str) -> str:
-    """Remove noise lines the model cannot use (caret rows, ANSI, dup lines)."""
+def _trim_shell_text(text: str, success: bool | None = None) -> str:
+    """Clean noise out of an error region.
+
+    Only applied to failing commands: successful output is returned untouched.
+    """
     if not text or not shell_trim_enabled():
+        return text
+    if success is not None and success:
         return text
     try:
         result = trim_shell_output(text, use_core=_trim_via_core_enabled())
@@ -223,7 +228,8 @@ def run_shell(cmd, run_id, force_host=False):
             force_host=force_host,
         )
         # Trim before formatting so the appended [exit code N] is never cut.
-        combined = _trim_shell_text(combined)
+        # Only failing commands are trimmed; successful output is left alone.
+        combined = _trim_shell_text(combined, success=(returncode == 0))
         output = _format_shell_capture(combined, returncode)
 
         if combined and combined != "(no output)":

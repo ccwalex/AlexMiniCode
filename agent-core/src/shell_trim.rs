@@ -1,13 +1,18 @@
 //! Deterministic shell-output trimmer.
 //!
-//! Raw shell captures are noisy: ANSI colour codes, progress bars overwritten
-//! with `\r`, caret/underline lines (`^^^^`) that only make sense under a
-//! monospace cursor, rustc gutter rows, repeated traceback frames from
-//! site-packages, and duplicate log lines. None of that helps an LLM read an
-//! error. This module removes it and keeps the signal (error blocks, head, tail)
-//! within a character budget.
+//! Default mode (`error_only`) is deliberately conservative: successful output
+//! passes through byte-for-byte, and even on failure only the lines that belong
+//! to an error region are touched. Everything else is left exactly as the
+//! command printed it.
 //!
-//! Removals are silent; counts are reported in [`TrimStats`].
+//! Inside an error region we remove what a model cannot read: ANSI escapes,
+//! caret/underline rows (`^^^^`) that only line up under a monospace cursor,
+//! rustc gutter rows, repeated third-party traceback frames, and consecutive
+//! duplicate lines.
+//!
+//! `error_only: false` enables the older whole-capture pipeline (global dedup,
+//! head/error/tail budget). Removals are silent; counts are reported in
+//! [`TrimStats`].
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -17,6 +22,9 @@ use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
 pub struct TrimOptions {
+    /// Only touch lines that belong to an error region (default).
+    pub error_only: bool,
+    /// Character budget for the whole-capture pipeline; ignored when `error_only`.
     pub max_chars: usize,
     pub keep_head_lines: usize,
     pub keep_tail_lines: usize,
@@ -28,6 +36,7 @@ pub struct TrimOptions {
 impl Default for TrimOptions {
     fn default() -> Self {
         Self {
+            error_only: true,
             max_chars: 8000,
             keep_head_lines: 5,
             keep_tail_lines: 60,
@@ -52,6 +61,8 @@ pub struct TrimStats {
     pub dup_lines_dropped: usize,
     pub budget_cut: bool,
     pub budget_lines_dropped: usize,
+    pub error_regions: usize,
+    pub lines_touched: usize,
 }
 
 fn ansi_csi() -> &'static Regex {
@@ -112,21 +123,19 @@ fn strip_ansi(input: &str) -> (String, usize) {
     (out, removed)
 }
 
+/// Collapse `\r` progress rewrites to the line's final state.
+fn last_cr_segment(line: &str) -> &str {
+    if !line.contains('\r') {
+        return line;
+    }
+    line.split('\r').filter(|s| !s.is_empty()).last().unwrap_or("")
+}
+
 /// Split into physical lines, collapsing `\r` progress rewrites to their final
 /// state and trimming trailing whitespace.
 fn physical_lines(raw: &str) -> Vec<String> {
     raw.split('\n')
-        .map(|line| {
-            let mut cur = line;
-            if cur.contains('\r') {
-                cur = cur
-                    .split('\r')
-                    .filter(|s| !s.is_empty())
-                    .last()
-                    .unwrap_or("");
-            }
-            cur.trim_end().to_string()
-        })
+        .map(|line| last_cr_segment(line).trim_end().to_string())
         .collect()
 }
 
@@ -278,17 +287,23 @@ fn collapse_tracebacks(lines: Vec<String>, stats: &mut TrimStats) -> Vec<String>
     out
 }
 
-fn dedup_lines(lines: Vec<String>, stats: &mut TrimStats) -> Vec<String> {
-    let mut consec: Vec<String> = Vec::with_capacity(lines.len());
+/// Collapse runs of identical non-blank lines.
+fn dedup_consecutive(lines: Vec<String>, stats: &mut TrimStats) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
     for line in lines {
-        if let Some(last) = consec.last() {
+        if let Some(last) = out.last() {
             if !line.trim().is_empty() && last == &line {
                 stats.dup_lines_dropped += 1;
                 continue;
             }
         }
-        consec.push(line);
+        out.push(line);
     }
+    out
+}
+
+fn dedup_lines(lines: Vec<String>, stats: &mut TrimStats) -> Vec<String> {
+    let consec = dedup_consecutive(lines, stats);
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     for line in &consec {
@@ -339,6 +354,188 @@ fn is_error_line(line: &str) -> bool {
         "no such file",
     ];
     KEYS.iter().any(|key| lower.contains(key))
+}
+
+/// Lines that belong to an error block but do not contain an error keyword
+/// themselves: rustc arrows/gutters/notes, caret rows, Python frames, JS stack
+/// entries, pytest's `E   ...` prefix.
+fn line_is_continuation(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let carets = trimmed.chars().all(|c| c == '^' || c == '~');
+    if carets && char_len(trimmed) >= 2 {
+        return true;
+    }
+    if trimmed.starts_with("-->") || trimmed.starts_with('|') {
+        return true;
+    }
+    if gutter_re().captures(line).is_some() {
+        return true;
+    }
+    if trimmed.starts_with("= note") || trimmed.starts_with("= help") {
+        return true;
+    }
+    if trimmed.starts_with("note:")
+        || trimmed.starts_with("help:")
+        || trimmed.starts_with("warning:")
+    {
+        return true;
+    }
+    if trimmed.starts_with("File \"") || trimmed.starts_with("at ") {
+        return true;
+    }
+    if trimmed.starts_with("E ") || trimmed == "E" {
+        return true;
+    }
+    false
+}
+
+fn count_runs(marked: &[bool]) -> usize {
+    let mut runs = 0usize;
+    let mut prev = false;
+    for &flag in marked {
+        if flag && !prev {
+            runs += 1;
+        }
+        prev = flag;
+    }
+    runs
+}
+
+/// Mark the lines that belong to an error region.
+///
+/// Seeds are error lines and whole traceback blocks. Seeds are dilated once by
+/// `context` lines, then the region grows only through lines that look like
+/// part of an error block, so ordinary output is never swallowed.
+fn error_regions(lines: &[String], context: usize) -> Vec<bool> {
+    let n = lines.len();
+    let mut marked = vec![false; n];
+    if n == 0 {
+        return marked;
+    }
+
+    let mut seeds = vec![false; n];
+
+    let mut i = 0usize;
+    while i < n {
+        if traceback_header(&lines[i]) {
+            let mut j = i + 1;
+            while j < n && (lines[j].trim().is_empty() || starts_indented(&lines[j])) {
+                j += 1;
+            }
+            if j < n {
+                j += 1; // terminal exception line
+            }
+            for k in i..j.min(n) {
+                seeds[k] = true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    for i in 0..n {
+        if is_error_line(&lines[i]) {
+            seeds[i] = true;
+        }
+    }
+
+    for i in 0..n {
+        if !seeds[i] {
+            continue;
+        }
+        let lo = i.saturating_sub(context);
+        let hi = (i + context).min(n - 1);
+        for k in lo..=hi {
+            marked[k] = true;
+        }
+    }
+
+    // Grow through continuation lines. This terminates because it only spreads
+    // across lines that match an error-block shape.
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if marked[i] || !line_is_continuation(&lines[i]) {
+                continue;
+            }
+            let adjacent = (i > 0 && marked[i - 1]) || (i + 1 < n && marked[i + 1]);
+            if adjacent {
+                marked[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    marked
+}
+
+/// Clean one contiguous error region. Non-region lines never reach this.
+fn process_region(run: Vec<String>, opts: &TrimOptions, stats: &mut TrimStats) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::with_capacity(run.len());
+    for line in run {
+        stats.lines_touched += 1;
+        let (no_ansi, removed) = strip_ansi(&line);
+        stats.ansi_stripped += removed;
+        match normalize_line(last_cr_segment(&no_ansi)) {
+            Action::Keep(text) => cleaned.push(text),
+            Action::Drop => stats.carets_dropped += 1,
+        }
+    }
+
+    let mut out = collapse_tracebacks(cleaned, stats);
+    if opts.collapse_duplicates {
+        out = dedup_consecutive(out, stats);
+    }
+    out
+}
+
+/// Conservative mode: leave everything outside error regions untouched.
+fn trim_error_regions(raw: &str, opts: &TrimOptions) -> (String, TrimStats) {
+    let mut stats = TrimStats {
+        input_bytes: raw.len(),
+        ..TrimStats::default()
+    };
+
+    let lines: Vec<String> = raw.split('\n').map(|s| s.to_string()).collect();
+    stats.lines_in = lines.len();
+
+    let marked = error_regions(&lines, 2);
+    stats.error_regions = count_runs(&marked);
+
+    if stats.error_regions == 0 {
+        stats.lines_out = lines.len();
+        stats.output_bytes = raw.len();
+        return (raw.to_string(), stats);
+    }
+
+    let n = lines.len();
+    let mut out: Vec<String> = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if !marked[i] {
+            out.push(lines[i].clone());
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n && marked[i] {
+            i += 1;
+        }
+        let run: Vec<String> = lines[start..i].to_vec();
+        out.extend(process_region(run, opts, &mut stats));
+    }
+
+    stats.lines_out = out.len();
+    let text = out.join("\n");
+    stats.output_bytes = text.len();
+    (text, stats)
 }
 
 fn line_size(lines: &[String], keep: &[bool]) -> usize {
@@ -468,9 +665,12 @@ fn apply_budget(lines: Vec<String>, opts: &TrimOptions, stats: &mut TrimStats) -
     out
 }
 
-pub fn trim_shell_output(raw: &str, opts: &TrimOptions) -> (String, TrimStats) {
-    let mut stats = TrimStats::default();
-    stats.input_bytes = raw.len();
+/// Whole-capture pipeline: normalize every line and cut to a character budget.
+fn trim_full(raw: &str, opts: &TrimOptions) -> (String, TrimStats) {
+    let mut stats = TrimStats {
+        input_bytes: raw.len(),
+        ..TrimStats::default()
+    };
     stats.lines_in = raw.split('\n').count();
 
     let (clean, ansi_removed) = strip_ansi(raw);
@@ -508,9 +708,19 @@ pub fn trim_shell_output(raw: &str, opts: &TrimOptions) -> (String, TrimStats) {
     (text, stats)
 }
 
+pub fn trim_shell_output(raw: &str, opts: &TrimOptions) -> (String, TrimStats) {
+    if opts.error_only {
+        trim_error_regions(raw, opts)
+    } else {
+        trim_full(raw, opts)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct TrimRequest {
     text: String,
+    #[serde(default = "default_true")]
+    error_only: bool,
     #[serde(default = "default_max_chars")]
     max_chars: usize,
     #[serde(default = "default_keep_head")]
@@ -545,6 +755,7 @@ pub fn run(req: Result<Value, String>) -> Result<Value, String> {
     let req: TrimRequest =
         serde_json::from_value(req?).map_err(|e| format!("bad trim request: {e}"))?;
     let opts = TrimOptions {
+        error_only: req.error_only,
         max_chars: req.max_chars,
         keep_head_lines: req.keep_head_lines,
         keep_tail_lines: req.keep_tail_lines,
@@ -564,19 +775,74 @@ pub fn run(req: Result<Value, String>) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    fn full_opts() -> TrimOptions {
+        TrimOptions {
+            error_only: false,
+            ..TrimOptions::default()
+        }
+    }
+
     fn trim(raw: &str) -> String {
         trim_shell_output(raw, &TrimOptions::default()).0
     }
 
+    fn trim_all(raw: &str) -> String {
+        trim_shell_output(raw, &full_opts()).0
+    }
+
+    // ---- error-only mode (default) ----
+
     #[test]
-    fn drops_caret_underline_lines() {
+    fn leaves_text_without_errors_untouched() {
+        let raw = "\x1b[32mok\x1b[0m\nfoo\nfoo\nfoo\n    ^^^^";
+        assert_eq!(trim(raw), raw);
+    }
+
+    #[test]
+    fn leaves_non_error_lines_untouched() {
+        let raw = "keep \x1b[31mthis\x1b[0m line\nkeep dup\nkeep dup\npad\npad\nerror: bad\n    ^^^^\ntail";
+        let out = trim(raw);
+        // Far from the error region: byte-for-byte, ANSI and duplicates intact.
+        assert!(out.contains("keep \x1b[31mthis\x1b[0m line"), "{out}");
+        assert!(out.contains("keep dup\nkeep dup"), "{out}");
+        // Inside the region: caret row gone, error kept.
+        assert!(out.contains("error: bad"), "{out}");
+        assert!(!out.contains('^'), "{out}");
+        assert!(out.ends_with("tail"), "{out}");
+    }
+
+    #[test]
+    fn strips_ansi_inside_error_region() {
+        let raw = "\x1b[31merror: boom\x1b[0m\ntail";
+        assert_eq!(trim(raw), "error: boom\ntail");
+    }
+
+    #[test]
+    fn does_not_cut_long_output() {
+        let mut raw = String::from("error: boom\n");
+        for i in 0..2000 {
+            raw.push_str(&format!("ordinary line {i}\n"));
+        }
+        let (out, stats) = trim_shell_output(
+            &raw,
+            &TrimOptions {
+                max_chars: 200,
+                ..TrimOptions::default()
+            },
+        );
+        assert!(!stats.budget_cut);
+        assert!(out.contains("ordinary line 1999"), "output was cut");
+    }
+
+    #[test]
+    fn drops_caret_underline_lines_in_error_block() {
         let raw = "error message: unexpected token\n                        ^^^^\nnext line";
         assert_eq!(trim(raw), "error message: unexpected token\nnext line");
     }
 
     #[test]
     fn keeps_caret_label_text() {
-        let raw = "  |     ^^^^ expected `u32`, found `&str`";
+        let raw = "error[E0308]: mismatched types\n  |     ^^^^ expected `u32`, found `&str`";
         let out = trim(raw);
         assert!(out.contains("expected `u32`, found `&str`"), "{out}");
         assert!(!out.contains('^'), "{out}");
@@ -593,19 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn strips_ansi_and_collapses_cr_progress() {
-        let raw = "\x1b[31m10%\r20%\r100% done\x1b[0m\nplain";
-        assert_eq!(trim(raw), "100% done\nplain");
-    }
-
-    #[test]
-    fn collapses_duplicate_lines() {
-        let raw = "a\nb\nb\nb\nc\nd\nd\nd\ne";
-        let out = trim(raw);
-        assert_eq!(out, "a\nb\nc\nd\ne");
-    }
-
-    #[test]
     fn drops_noise_traceback_frames() {
         let raw = "Traceback (most recent call last):\n  File \"/p/app.py\", line 3, in <module>\n    main()\n  File \"/usr/lib/python3.11/site-packages/pkg/x.py\", line 9, in main\n    boom()\n  File \"/usr/lib/python3.11/site-packages/pkg/y.py\", line 1, in boom\n    raise ValueError('x')\nValueError: x";
         let out = trim(raw);
@@ -615,7 +868,48 @@ mod tests {
     }
 
     #[test]
-    fn budget_keeps_head_error_and_tail() {
+    fn collapses_consecutive_duplicate_error_lines() {
+        let raw = "error: boom\nerror: boom\nerror: boom\nend";
+        assert_eq!(trim(raw), "error: boom\nend");
+    }
+
+    #[test]
+    fn is_idempotent() {
+        let raw = "ok\n\x1b[32mok2\x1b[0m\nerror message: x\n        ^^^^\n\n\nfoo\nfoo\nfoo\nbar";
+        let once = trim(raw);
+        assert_eq!(once, trim(&once));
+    }
+
+    #[test]
+    fn empty_input_is_empty() {
+        assert_eq!(trim(""), "");
+        assert_eq!(trim("   \n\n  \n"), "   \n\n  \n");
+    }
+
+    // ---- whole-capture mode ----
+
+    #[test]
+    fn full_mode_strips_ansi_and_collapses_cr_progress() {
+        let raw = "\x1b[31m10%\r20%\r100% done\x1b[0m\nplain";
+        assert_eq!(trim_all(raw), "100% done\nplain");
+    }
+
+    #[test]
+    fn full_mode_collapses_duplicate_lines() {
+        assert_eq!(trim_all("a\nb\nb\nb\nc\nd\nd\nd\ne"), "a\nb\nc\nd\ne");
+    }
+
+    #[test]
+    fn full_mode_drops_very_long_caret_rows() {
+        let raw = format!(
+            "error message: x\n{}\nnext",
+            " ".repeat(20) + &"^".repeat(900)
+        );
+        assert_eq!(trim_all(&raw), "error message: x\nnext");
+    }
+
+    #[test]
+    fn full_mode_budget_keeps_head_error_and_tail() {
         let mut raw = String::from("head line\n");
         for i in 0..4000 {
             raw.push_str(&format!("noise line {i} with some padding text here\n"));
@@ -625,6 +919,7 @@ mod tests {
             raw.push_str(&format!("tail line {i}\n"));
         }
         let opts = TrimOptions {
+            error_only: false,
             max_chars: 1200,
             ..TrimOptions::default()
         };
@@ -637,22 +932,8 @@ mod tests {
     }
 
     #[test]
-    fn is_idempotent() {
-        let raw = "\x1b[32mok\x1b[0m\nerror message: x\n        ^^^^\n\n\n\nfoo\nfoo\nfoo\nbar";
-        let once = trim(raw);
-        let twice = trim(&once);
-        assert_eq!(once, twice);
-    }
-
-    #[test]
-    fn drops_very_long_caret_rows() {
-        let raw = format!("error message: x\n{}\nnext", " ".repeat(20) + &"^".repeat(900));
-        assert_eq!(trim(&raw), "error message: x\nnext");
-    }
-
-    #[test]
-    fn empty_input_is_empty() {
-        assert_eq!(trim(""), "");
-        assert_eq!(trim("   \n\n  \n"), "");
+    fn full_mode_empty_input_is_empty() {
+        assert_eq!(trim_all(""), "");
+        assert_eq!(trim_all("   \n\n  \n"), "");
     }
 }

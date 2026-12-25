@@ -1,11 +1,17 @@
 """Deterministic shell-output trimmer (Python fallback for gen2-core `trim-shell`).
 
-Raw shell captures are noisy: ANSI colour codes, progress bars overwritten with
-``\\r``, caret/underline rows (``^^^^``) that only make sense under a monospace
-cursor, rustc gutter rows, repeated third-party traceback frames, and duplicate
-log lines. None of that helps an LLM read an error.
+Default mode (``error_only``) is deliberately conservative: text without errors
+passes through byte-for-byte, and even when errors are present only the lines
+that belong to an error region are touched. Everything else is left exactly as
+the command printed it.
 
-Removals are silent; counts live in the returned ``stats`` dict.
+Inside an error region we remove what a model cannot read: ANSI escapes,
+caret/underline rows (``^^^^``) that only line up under a monospace cursor,
+rustc gutter rows, repeated third-party traceback frames, and consecutive
+duplicate lines.
+
+``error_only=False`` enables the whole-capture pipeline (global dedup,
+head/error/tail budget). Removals are silent; counts live in ``stats``.
 """
 
 from __future__ import annotations
@@ -17,15 +23,16 @@ import gen2_core
 MODULE_METADATA = {
     "name": "trim_shell_output",
     "type": "function",
-    "description": "Trim noisy shell output (ANSI, caret rows, gutters, duplicate lines, third-party traceback frames) while keeping error blocks within a character budget.",
+    "description": "Trim noise from shell error regions (ANSI, caret rows, rustc gutters, third-party traceback frames, consecutive duplicate lines) while leaving non-error output untouched.",
     "functions": [
         {
             "name": "trim_shell_output",
             "inputs": {
                 "text": "str raw combined stdout/stderr",
-                "max_chars": "int optional final character budget (default 8000)",
-                "keep_head_lines": "int optional leading lines always kept (default 5)",
-                "keep_tail_lines": "int optional trailing lines always kept (default 60)",
+                "error_only": "bool optional touch only lines inside error regions (default True)",
+                "max_chars": "int optional whole-capture character budget, ignored when error_only (default 8000)",
+                "keep_head_lines": "int optional leading lines kept by the budget pass (default 5)",
+                "keep_tail_lines": "int optional trailing lines kept by the budget pass (default 60)",
                 "collapse_duplicates": "bool optional dedupe repeated lines (default True)",
                 "max_line_len": "int optional clip for single mega-lines (default 400)",
                 "mark_budget_cut": "bool optional emit a '...' line where the middle was cut (default True)",
@@ -90,7 +97,41 @@ def _is_error_line(line):
     return any(key in lower for key in _ERROR_KEYS)
 
 
+def _is_continuation_line(line):
+    stripped = line.strip()
+    if not stripped:
+        return False
+    carets = all(ch in "^~" for ch in stripped)
+    if carets and len(stripped) >= 2:
+        return True
+    if stripped.startswith("-->") or stripped.startswith("|"):
+        return True
+    if _GUTTER_RE.match(line):
+        return True
+    if stripped.startswith(("= note", "= help")):
+        return True
+    if stripped.startswith(("note:", "help:", "warning:")):
+        return True
+    if stripped.startswith(('File "', "at ")):
+        return True
+    if stripped.startswith("E ") or stripped == "E":
+        return True
+    return False
+
+
+def _last_cr_segment(line):
+    if "\r" not in line:
+        return line
+    parts = [segment for segment in line.split("\r") if segment]
+    return parts[-1] if parts else ""
+
+
+def _strip_ansi(text):
+    return _ANSI_RE.sub("", text), len(_ANSI_RE.findall(text))
+
+
 def _normalize_line(line, stats):
+    """Return the cleaned line, or None when the whole line should be dropped."""
     if not line.strip():
         return line
 
@@ -109,8 +150,7 @@ def _normalize_line(line, stats):
 
     match = _GUTTER_RE.match(line)
     if match:
-        content = match.group(2)
-        stripped = content.strip()
+        stripped = match.group(2).strip()
         if not stripped:
             stats["carets_dropped"] += 1
             return None
@@ -123,26 +163,6 @@ def _normalize_line(line, stats):
             return " " * indent + rest
 
     return line
-
-
-def _collapse_blanks(lines, stats):
-    out = []
-    prev_blank = False
-    for line in lines:
-        blank = not line.strip()
-        if blank:
-            if prev_blank:
-                stats["blank_collapsed"] += 1
-                continue
-            out.append("")
-        else:
-            out.append(line)
-        prev_blank = blank
-    while out and not out[0].strip():
-        out.pop(0)
-    while out and not out[-1].strip():
-        out.pop()
-    return out
 
 
 def _collapse_tracebacks(lines, stats):
@@ -187,13 +207,18 @@ def _collapse_tracebacks(lines, stats):
     return out
 
 
-def _dedup_lines(lines, stats):
-    consec = []
+def _dedup_consecutive(lines, stats):
+    out = []
     for line in lines:
-        if consec and line.strip() and consec[-1] == line:
+        if out and line.strip() and out[-1] == line:
             stats["dup_lines_dropped"] += 1
             continue
-        consec.append(line)
+        out.append(line)
+    return out
+
+
+def _dedup_global(lines, stats):
+    consec = _dedup_consecutive(lines, stats)
 
     counts = {}
     for line in consec:
@@ -210,6 +235,156 @@ def _dedup_lines(lines, stats):
             seen.add(line)
         out.append(line)
     return out
+
+
+def _collapse_blanks(lines, stats):
+    out = []
+    prev_blank = False
+    for line in lines:
+        blank = not line.strip()
+        if blank:
+            if prev_blank:
+                stats["blank_collapsed"] += 1
+                continue
+            out.append("")
+        else:
+            out.append(line)
+        prev_blank = blank
+    while out and not out[0].strip():
+        out.pop(0)
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def _error_regions(lines, context=2):
+    """Mark lines belonging to an error region.
+
+    Seeds are error lines and whole traceback blocks. Seeds are dilated once by
+    ``context`` lines, then the region grows only through lines that look like
+    part of an error block, so ordinary output is never swallowed.
+    """
+    total = len(lines)
+    marked = [False] * total
+    if not total:
+        return marked
+
+    seeds = [False] * total
+    index = 0
+    while index < total:
+        if lines[index].strip().startswith("Traceback (most recent call last)"):
+            end = index + 1
+            while end < total and (not lines[end].strip() or _indented(lines[end])):
+                end += 1
+            if end < total:
+                end += 1  # terminal exception line
+            for near in range(index, min(end, total)):
+                seeds[near] = True
+            index = end
+        else:
+            index += 1
+
+    for position, line in enumerate(lines):
+        if _is_error_line(line):
+            seeds[position] = True
+
+    for position, flag in enumerate(seeds):
+        if not flag:
+            continue
+        for near in range(max(0, position - context), min(total - 1, position + context) + 1):
+            marked[near] = True
+
+    changed = True
+    while changed:
+        changed = False
+        for position in range(total):
+            if marked[position] or not _is_continuation_line(lines[position]):
+                continue
+            adjacent = (position > 0 and marked[position - 1]) or (
+                position + 1 < total and marked[position + 1]
+            )
+            if adjacent:
+                marked[position] = True
+                changed = True
+
+    return marked
+
+
+def _count_runs(marked):
+    runs = 0
+    prev = False
+    for flag in marked:
+        if flag and not prev:
+            runs += 1
+        prev = flag
+    return runs
+
+
+def _process_region(run, opts, stats):
+    cleaned = []
+    for line in run:
+        stats["lines_touched"] += 1
+        no_ansi, removed = _strip_ansi(line)
+        stats["ansi_stripped"] += removed
+        kept = _normalize_line(_last_cr_segment(no_ansi), stats)
+        if kept is not None:
+            cleaned.append(kept)
+
+    out = _collapse_tracebacks(cleaned, stats)
+    if opts["collapse_duplicates"]:
+        out = _dedup_consecutive(out, stats)
+    return out
+
+
+def _new_stats(text):
+    return {
+        "input_bytes": len(text),
+        "output_bytes": 0,
+        "lines_in": 0,
+        "lines_out": 0,
+        "ansi_stripped": 0,
+        "long_lines_clipped": 0,
+        "carets_dropped": 0,
+        "blank_collapsed": 0,
+        "traceback_frames_dropped": 0,
+        "dup_lines_dropped": 0,
+        "budget_cut": False,
+        "budget_lines_dropped": 0,
+        "error_regions": 0,
+        "lines_touched": 0,
+    }
+
+
+def _trim_error_regions(text, opts):
+    stats = _new_stats(text)
+    lines = text.split("\n")
+    stats["lines_in"] = len(lines)
+
+    marked = _error_regions(lines, 2)
+    stats["error_regions"] = _count_runs(marked)
+
+    if not stats["error_regions"]:
+        stats["lines_out"] = len(lines)
+        stats["output_bytes"] = len(text)
+        return {"success": True, "text": text, "stats": stats}
+
+    out = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        if not marked[index]:
+            out.append(lines[index])
+            index += 1
+            continue
+        start = index
+        while index < total and marked[index]:
+            index += 1
+        out.extend(_process_region(lines[start:index], opts, stats))
+
+    trimmed = "\n".join(out)
+    stats["lines_out"] = len(out)
+    stats["output_bytes"] = len(trimmed)
+    return {"success": True, "text": trimmed, "stats": stats}
 
 
 def _line_size(lines, keep):
@@ -296,49 +471,17 @@ def _apply_budget(lines, opts, stats):
     return out
 
 
-def _default_options(
-    max_chars,
-    keep_head_lines,
-    keep_tail_lines,
-    collapse_duplicates,
-    max_line_len,
-    mark_budget_cut,
-):
-    return {
-        "max_chars": max(200, int(max_chars)),
-        "keep_head_lines": max(0, int(keep_head_lines)),
-        "keep_tail_lines": max(0, int(keep_tail_lines)),
-        "collapse_duplicates": bool(collapse_duplicates),
-        "max_line_len": max(40, int(max_line_len)),
-        "mark_budget_cut": bool(mark_budget_cut),
-    }
+def _trim_full(text, opts):
+    stats = _new_stats(text)
+    stats["lines_in"] = len(text.split("\n"))
 
-
-def _trim_python(text, opts):
-    stats = {
-        "input_bytes": len(text),
-        "output_bytes": 0,
-        "lines_in": len(text.split("\n")),
-        "lines_out": 0,
-        "ansi_stripped": 0,
-        "long_lines_clipped": 0,
-        "carets_dropped": 0,
-        "blank_collapsed": 0,
-        "traceback_frames_dropped": 0,
-        "dup_lines_dropped": 0,
-        "budget_cut": False,
-        "budget_lines_dropped": 0,
-    }
-
-    stats["ansi_stripped"] = len(_ANSI_RE.findall(text))
-    cleaned = _ANSI_RE.sub("", text)
+    cleaned, removed = _strip_ansi(text)
+    stats["ansi_stripped"] = removed
 
     normalized = []
     for physical in cleaned.split("\n"):
-        if "\r" in physical:
-            parts = [seg for seg in physical.split("\r") if seg]
-            physical = parts[-1] if parts else ""
-        kept = _normalize_line(physical.rstrip(), stats)
+        physical = _last_cr_segment(physical).rstrip()
+        kept = _normalize_line(physical, stats)
         if kept is None:
             continue
         if len(kept) > opts["max_line_len"]:
@@ -350,7 +493,7 @@ def _trim_python(text, opts):
     out = _collapse_tracebacks(out, stats)
     out = _collapse_blanks(out, stats)
     if opts["collapse_duplicates"]:
-        out = _dedup_lines(out, stats)
+        out = _dedup_global(out, stats)
     out = _apply_budget(out, opts, stats)
 
     trimmed = "\n".join(out)
@@ -359,8 +502,29 @@ def _trim_python(text, opts):
     return {"success": True, "text": trimmed, "stats": stats}
 
 
+def _default_options(
+    error_only,
+    max_chars,
+    keep_head_lines,
+    keep_tail_lines,
+    collapse_duplicates,
+    max_line_len,
+    mark_budget_cut,
+):
+    return {
+        "error_only": bool(error_only),
+        "max_chars": max(200, int(max_chars)),
+        "keep_head_lines": max(0, int(keep_head_lines)),
+        "keep_tail_lines": max(0, int(keep_tail_lines)),
+        "collapse_duplicates": bool(collapse_duplicates),
+        "max_line_len": max(40, int(max_line_len)),
+        "mark_budget_cut": bool(mark_budget_cut),
+    }
+
+
 def trim_shell_output(
     text,
+    error_only=True,
     max_chars=8000,
     keep_head_lines=5,
     keep_tail_lines=60,
@@ -369,11 +533,10 @@ def trim_shell_output(
     mark_budget_cut=True,
     use_core=True,
 ):
-    """Trim noisy shell output. Returns ``{success, text, stats}``.
+    """Trim noise from shell error regions. Returns ``{success, text, stats}``.
 
     ``use_core`` defaults to True so standalone callers get the fast native
-    implementation. In-process callers that must not fork (see
-    ``run_shell._trim_via_core_enabled``) pass ``use_core=False``.
+    implementation. In-process callers that must not fork pass ``use_core=False``.
     """
     if text is None:
         text = ""
@@ -383,6 +546,7 @@ def trim_shell_output(
     if use_core:
         core_result = gen2_core.trim_shell_output_core(
             text,
+            error_only=error_only,
             max_chars=max_chars,
             keep_head_lines=keep_head_lines,
             keep_tail_lines=keep_tail_lines,
@@ -398,6 +562,7 @@ def trim_shell_output(
             }
 
     opts = _default_options(
+        error_only,
         max_chars,
         keep_head_lines,
         keep_tail_lines,
@@ -405,12 +570,15 @@ def trim_shell_output(
         max_line_len,
         mark_budget_cut,
     )
-    return _trim_python(text, opts)
+    if opts["error_only"]:
+        return _trim_error_regions(text, opts)
+    return _trim_full(text, opts)
 
 
 if __name__ == "__main__":
-    sample = (
-        "\x1b[31merror message: unexpected token\x1b[0m\n"
+    error_sample = (
+        "epoch 1 done\n"
+        "error message: unexpected token\n"
         "                        ^^^^\n"
         "Traceback (most recent call last):\n"
         '  File "/p/app.py", line 3, in <module>\n'
@@ -418,13 +586,19 @@ if __name__ == "__main__":
         '  File "/usr/lib/python3.11/site-packages/x/y.py", line 1, in main\n'
         "    raise ValueError('x')\n"
         "ValueError: x\n"
+        "epoch 2 done\n"
     )
-    result = trim_shell_output(sample, use_core=False)
+    result = trim_shell_output(error_sample, use_core=False)
     assert result["success"] is True
     assert "^" not in result["text"]
     assert "site-packages" not in result["text"]
     assert "ValueError: x" in result["text"]
-    assert "error message: unexpected token" in result["text"]
+    assert "epoch 1 done" in result["text"]
+    assert "epoch 2 done" in result["text"]
+
+    clean = "all fine\nstill fine\n"
+    assert trim_shell_output(clean, use_core=False)["text"] == clean
+
     print(result["text"])
     print(result["stats"])
     print("TRIM_SHELL_OUTPUT SELF TEST PASSED")
