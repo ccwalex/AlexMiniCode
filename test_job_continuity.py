@@ -73,7 +73,8 @@ class JobContinuityTests(unittest.TestCase):
                 "job_src",
             )
             self.assertIn("<prior_task>", block_task_only)
-            self.assertNotIn("<prior_scratchpad>", block_task_only)
+            self.assertNotIn("<prior_scratchpad>\n", block_task_only)
+            self.assertNotIn("</prior_scratchpad>", block_task_only)
 
     def test_truncation_tail(self):
         long_pad = "x" * (job_continuity.SCRATCHPAD_MAX_CHARS + 50)
@@ -145,6 +146,17 @@ class JobContinuityTests(unittest.TestCase):
         _, up2 = build_prompt_v2("new", "", "", iteration=2, prior_job_continuity=block)
         self.assertIn("<prior_job_continuity", up1)
         self.assertNotIn("<prior_job_continuity", up2)
+
+    def test_continuity_guidance_forbids_pasting_prior_blocks_into_subagent_task(self):
+        block = job_continuity.build_prior_job_continuity_block(
+            {"task": "prior task", "scratchpad": "pad", "done_summary": "done"},
+            {"task": True, "scratchpad": True, "done_summary": True},
+            "job_prev",
+        )
+        self.assertIn("<continuity_guidance>", block)
+        self.assertIn("/subagent task must be a fresh brief", block)
+        self.assertIn("<prior_scratchpad>", block)
+        self.assertIn('<scratchpad loop="main">', block)
 
 
 if __name__ == "__main__":
