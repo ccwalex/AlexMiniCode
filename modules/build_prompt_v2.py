@@ -231,7 +231,7 @@ def _build_child_system_prompt(role: str, endpoints_block: str) -> str:
         "turns in this worker (not the parent planner).\n"
         "<tool_feedback_context> holds the previous turn's shell output. It is dropped after "
         "the next turn: persist anything you still need via /scratchpad in the current turn.\n"
-        "/scratchpad and /drop_cache are available.\n"
+        "/scratchpad and /drop_cache are available. You never receive the parent job's scratchpad.\n"
         "use minimal information, utilize attached files, do not explore beyond the task or rediscover what is already known\n"
     )
     if role == "review":
@@ -387,13 +387,16 @@ Satisfy every explicit part of <current_task>; create/modify+run/validate needs 
         loop=prompt_loop,
         iteration=iteration,
     )
-    if scratchpad_block:
-        user_parts.append(scratchpad_block)
 
     task_body = str(task).strip()
     if subagent_depth >= 1:
         user_parts.append(task_body)
+        if scratchpad_block:
+            user_parts.append(scratchpad_block)
     else:
+        if scratchpad_block:
+            user_parts.append(scratchpad_block)
+
         user_parts.append("<current_task>")
         user_parts.append(task_body)
         user_parts.append("</current_task>")

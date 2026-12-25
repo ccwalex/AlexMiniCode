@@ -164,9 +164,9 @@ def build_prior_job_continuity_block(artifacts, include, source_job_id: str) -> 
         "Your live plan lives in <scratchpad loop=\"main\"> on later turns of this job—copy distilled facts there, not raw prior_* text.",
         "Copy anything you still need for this job into /scratchpad in this turn's plan.",
         "Do not delegate review /subagent calls to rediscover facts already stated here.",
+        "/subagent payload.task must be a fresh brief in your own words — never paste prior_* "
+        "tags, prior_job_continuity, or live scratchpad text into a subagent task.",
         "Keep goals and constraints in /scratchpad so debug repair can use the main scratchpad handoff.",
-        "/subagent task must be a fresh brief: never include <prior_task>, <prior_scratchpad>, "
-        "<prior_done_summary>, or live scratchpad text—only distilled facts the subagent needs.",
     ]
     if want_scratchpad and scratch_body and want_task and task_body:
         guidance_lines.append(

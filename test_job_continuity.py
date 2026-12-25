@@ -66,6 +66,8 @@ class JobContinuityTests(unittest.TestCase):
             self.assertIn("<prior_scratchpad>", block_all)
             self.assertIn("<prior_done_summary>", block_all)
             self.assertIn("authoritative", block_all)
+            self.assertIn("/subagent payload.task", block_all)
+            self.assertIn('loop="main"', block_all)
 
             block_task_only = job_continuity.build_prior_job_continuity_block(
                 artifacts,
@@ -154,7 +156,7 @@ class JobContinuityTests(unittest.TestCase):
             "job_prev",
         )
         self.assertIn("<continuity_guidance>", block)
-        self.assertIn("/subagent task must be a fresh brief", block)
+        self.assertIn("/subagent payload.task must be a fresh brief", block)
         self.assertIn("<prior_scratchpad>", block)
         self.assertIn('<scratchpad loop="main">', block)
 

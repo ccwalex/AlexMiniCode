@@ -39,6 +39,8 @@ MAX_SUBAGENT_BATCH = 8
 _SUBAGENT_PARENT_CONTEXT_OPENERS = (
     "prior_job_continuity",
     "prior_scratchpad",
+    "prior_task",
+    "prior_done_summary",
 )
 
 
@@ -522,7 +524,8 @@ def validate_call(call, index):
         payload["task"] = sanitize_subagent_task_parent_context(payload["task"])
         if not str(payload["task"]).strip():
             raise ValueError(
-                f"call {index} /subagent payload.task must be a non-empty string"
+                f"call {index} /subagent payload.task is empty after removing "
+                "parent scratchpad / prior_job blocks; rewrite a self-contained brief"
             )
         role = str(payload.get("role") or "review").strip().lower()
         if role == "explore":

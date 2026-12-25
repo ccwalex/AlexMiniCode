@@ -1096,6 +1096,32 @@ class SubagentDelegationTests(unittest.TestCase):
         self.assertEqual(child_user.count("<file_context>"), 1)
         self.assertEqual(child_user.count('<file_1 path="agent/modules/foo.py">'), 1)
 
+    def test_child_scratchpad_uses_subagent_loop_not_main(self):
+        with patch.dict(
+            os.environ,
+            {"AGENT_SUBAGENT_DEPTH": "1", "AGENT_SUBAGENT_ROLE": "review"},
+        ):
+            _, child_user = prompt_module.build_prompt_v2(
+                "<delegated_task>x</delegated_task>",
+                scratchpad_content="child note",
+                iteration=2,
+            )
+        self.assertIn('<scratchpad loop="subagent">', child_user)
+        self.assertNotIn('<scratchpad loop="main">', child_user)
+
+    def test_sanitize_subagent_task_strips_parent_blocks(self):
+        from modules.parse_api_plan import sanitize_subagent_task_parent_context
+
+        raw = (
+            "<prior_scratchpad>\nsecret\n</prior_scratchpad>\n"
+            '<scratchpad loop="main">\nmain pad\n</scratchpad>\n'
+            "Inspect foo.py."
+        )
+        cleaned = sanitize_subagent_task_parent_context(raw)
+        self.assertNotIn("secret", cleaned)
+        self.assertNotIn("main pad", cleaned)
+        self.assertIn("Inspect foo.py", cleaned)
+
     def test_child_prompts_preserve_essential_semantics(self):
         with patch.dict(
             os.environ,
@@ -1159,6 +1185,8 @@ class SubagentDelegationTests(unittest.TestCase):
             file_context="",
             module_registry="",
             execution_notes="",
+            prior_job_continuity="",
+            **kwargs,
         ):
             captured_contexts.append(file_context)
             return "system", "user"
